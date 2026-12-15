@@ -32,8 +32,15 @@ To ensure untrusted or accidentally over-specified models can never freeze, OOM,
 
 ---
 
-## 2. Geometry, CDML Examples & Ecosystem Tracks
+## 2. Geometry, CDML Examples & Ecosystem Milestones
 
-- **CDML Example Audit & Gallery Polish:** Audit all example models in `examples/` and docs snippets for clean manifold topology, exact analytic STEP export, and zero-artifact Dual Contouring.
-- **Track 2 (True Parametric B-Rep Booleans & Analytic Intersections):** Upgrade CSG surface-surface intersection (SSI) curves from triangle clipping to exact analytic/NURBS trim curves for cylinder-cylinder, cylinder-plane, and torus-plane intersections.
-- **Track 3 (Adaptive Multi-Resolution Octree Dual Contouring):** Support true spatially-varying octree leaf depths (e.g. depth 4 on flat/smooth faces, depth 6–7 only on Rank-2 sharp creases) with watertight transition faces, combining sub-millimeter crease fidelity with `< 5,000`-triangle meshes.
+- **Shipped Core Capabilities:**
+  - Conformal Red-Green CSG seam refinement, crease-aligned Dual Contouring, and link-condition needle collapse (`README.md`).
+  - Headless pure-Zig `a3drlib` CPU software rasterizer (`PNG`/`PPM`/`BMP`) and 4-layer semantic HLR vector export (`SVG`/`DXF` with centerlines).
+  - Dynamic `<section-view>` slicing, ANSI31 scanline cross-hatching, Studio 3D clipping gizmo, and 2D $F(x,y,z)$ SDF contour slice inspector.
+  - Experimental freestanding Edge SDK (`packages/edge-sdk`) and ESP32-C3 + 128×64 OLED example (`examples/esp32c3-oled-cad`).
+- **Next Geometry & Modeling Directions *(aligned with `README.md` Roadmap)*:**
+  - **Conformal B-Rep / Implicit Collar Stitching:** Exact analytic/NURBS surface-surface intersection trim curves for cylinder-cylinder, cylinder-plane, and curved hybrid CSG seams.
+  - **Visual Programming & Blockly Integration:** Bidirectional 1:1 Blockly / node-graph definitions lowering cleanly into canonical `.cdml`.
+  - **Post-Model Feature Queries & Multi-Part Assemblies:** Clearance/minimum-distance queries, kinematic mate connectors, interference detection, and BOM extraction.
+  - **Blender, FreeCAD & KiCad Bridges:** Native interop connectors built atop CDML, AP214 STEP, and SharedArrayBuffer field exchange.

@@ -4,35 +4,22 @@
 > The kernel compiles from Zig to freestanding WebAssembly. The browser interface uses TypeScript and Three.js.
 
 [![Live Studio](https://img.shields.io/badge/Live_Studio-hassaanmaqsood.github.io%2Fopencad%2Fstudio-0C71E4?style=for-the-badge&logo=googlechrome)](https://hassaanmaqsood.github.io/opencad/studio/)
-[![Docs Portal](https://img.shields.io/badge/Docs_Portal-hassaanmaqsood.github.io%2Fopencad-0A50A8?style=for-the-badge)](https://hassaanmaqsood.github.io/opencad/)
+[![Interactive Showcase](https://img.shields.io/badge/Interactive_Showcase-Live_Embeds-0A50A8?style=for-the-badge)](https://hassaanmaqsood.github.io/opencad/guide/showcase)
 [![FEAScript Loop Demo](https://img.shields.io/badge/FEAScript_FEM_Loop-Live_Demo-18181B?style=for-the-badge)](https://hassaanmaqsood.github.io/opencad/feascript-demo.html)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-green.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Zig Tests](https://img.shields.io/badge/Zig_Unit_Tests-201%2F201_Passed-brightgreen.svg)](./kernel-zig)
+[![Zig Tests](https://img.shields.io/badge/Zig_Unit_Tests-202%2F202_Passed-brightgreen.svg)](./kernel-zig)
 [![Verification Gates](https://img.shields.io/badge/Verification_Gates-All_10_Passed-success.svg)](./scripts/verify_gates.sh)
 
----
+<p align="center">
+  <img src="./docs/public/assets/opencad-showcase.gif" alt="OpenCAD Showcase: Z-Up B-Rep, TPMS Metamaterials, Helical Threads, Dynamic Section Views, Headless 4-Layer HLR, and ESP32-C3 128x64 OLED CAD" width="760" />
+</p>
 
-## Stability Notice
-
-OpenCAD is in active development. Core operations pass verification tests, but six areas remain experimental:
-
-1. **Nonlinear Constraint Solver:**
-   The solver handles simple orthogonal profiles and convex shapes. Sketches with over-constrained dimensions or near-collinear tangent lines may fail to converge.
-
-2. **CSG Mesh Booleans:**
-   Boolean operations succeed on standard volumetric intersections. Coplanar faces and tangent boundary contacts can produce mesh errors.
-
-3. **Edge Fillets:**
-   Rolling-ball fillets operate on uniform convex and concave edges. Apex corners and variable-radius sweeps with high curvature may fail.
-
-4. **Helical Threads and `cad_op_thread`:**
-   CDML models build threads through revolved ridge profiles or helical `SE(3)` sweeps. Those sweeps scale station density up to `1025` steps and spill large meshes onto the WASM heap above `0x600000`. However, the standalone C-ABI function `cad_op_thread` remains an unimplemented stub until full B-Rep helical boolean cutting is ready.
-
-5. **CDML Schema:**
-   The XML schema and language bindings will evolve before version 2.1. Do not expect long-term API stability yet.
-
-6. **Embedded Edge SDK (`packages/edge-sdk` / `opencad-edge`):**
-   An experimental zero-heap C99/C++17 extraction (`float` precision, coarse fixed-grid Surface Nets, zero CDML requirement) for microcontrollers such as ESP32, AVR, RISC-V, RP2040, and STM32. It omits NURBS, the 2D QR constraint solver, and STEP export, and APIs/profile defaults may change before version 2.0.
+<p align="center">
+  <a href="https://hassaanmaqsood.github.io/opencad/studio/"><strong>Launch Live 3D Studio ↗</strong></a> ·
+  <a href="https://hassaanmaqsood.github.io/opencad/guide/showcase">Interactive Guide Showcase</a> ·
+  <a href="./docs/guide/benchmarks.md">Peer Benchmarks</a> ·
+  <a href="./examples/esp32c3-oled-cad/">$2 ESP32-C3 OLED Example</a>
+</p>
 
 ---
 
@@ -236,7 +223,31 @@ Download `opencad-portable.html` from the release page. Double-click the file to
 
 ### 6. Microcontrollers & Embedded Systems (`opencad-edge` — Experimental)
 
-An experimental freestanding C99/C++17 library lives in [`packages/edge-sdk/`](./packages/edge-sdk) (packaged as `opencad-edge` for PlatformIO, Arduino Library Manager, ESP-IDF, and CMake) for ESP32, AVR, RISC-V, RP2040, and STM32 without CDML or dynamic memory allocation. See [`packages/edge-sdk/README.md`](./packages/edge-sdk/README.md) and [`docs/guide/edge-sdk.md`](./docs/guide/edge-sdk.md) for profile sizing (`TINY` / `COMPACT` / `FULL`) and hardware caveats.
+An experimental freestanding C99/C++17 library lives in [`packages/edge-sdk/`](./packages/edge-sdk) (packaged as `opencad-edge` for PlatformIO, Arduino Library Manager, ESP-IDF, and CMake) for ESP32, AVR, RISC-V, RP2040, and STM32 without CDML or dynamic memory allocation. A complete handheld hardware example driving an `ESP32-C3 SuperMini` + `128×64 SSD1306 OLED` + `KY-023` thumbstick lives in [`examples/esp32c3-oled-cad/`](./examples/esp32c3-oled-cad). See [`docs/guide/esp32c3-oled-cad.md`](./docs/guide/esp32c3-oled-cad.md), [`packages/edge-sdk/README.md`](./packages/edge-sdk/README.md), and [`docs/guide/edge-sdk.md`](./docs/guide/edge-sdk.md) for profile sizing (`TINY` / `COMPACT` / `FULL`) and hardware caveats.
+
+---
+
+## Stability Notice
+
+OpenCAD is in active development. Core operations pass verification tests, but six areas remain experimental:
+
+1. **Nonlinear Constraint Solver:**
+   The solver handles simple orthogonal profiles and convex shapes. Sketches with over-constrained dimensions or near-collinear tangent lines may fail to converge.
+
+2. **CSG Mesh Booleans:**
+   Boolean operations succeed on standard volumetric intersections. Coplanar faces and tangent boundary contacts can produce mesh errors.
+
+3. **Edge Fillets:**
+   Rolling-ball fillets operate on uniform convex and concave edges. Apex corners and variable-radius sweeps with high curvature may fail.
+
+4. **Helical Threads and `cad_op_thread`:**
+   CDML models build threads through revolved ridge profiles or helical `SE(3)` sweeps. Those sweeps scale station density up to `1025` steps and spill large meshes onto the WASM heap above `0x600000`. However, the standalone C-ABI function `cad_op_thread` remains an unimplemented stub until full B-Rep helical boolean cutting is ready.
+
+5. **CDML Schema:**
+   The XML schema and language bindings will evolve before version 2.1. Do not expect long-term API stability yet.
+
+6. **Embedded Edge SDK (`packages/edge-sdk` / `opencad-edge`):**
+   An experimental zero-heap C99/C++17 extraction (`float` precision, coarse fixed-grid Surface Nets, zero CDML requirement) for microcontrollers such as ESP32, AVR, RISC-V, RP2040, and STM32. It omits NURBS, the 2D QR constraint solver, and STEP export, and APIs/profile defaults may change before version 2.0.
 
 ---
 

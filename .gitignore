@@ -23,3 +23,9 @@ dist-publish/
 # Edge SDK local build artifacts
 packages/edge-sdk/build/
 packages/edge-sdk/.pio/
+examples/esp32c3-oled-cad/.pio/
+
+# Python bytecode caches
+__pycache__/
+**/__pycache__/
+*.py[cod]

@@ -14,6 +14,9 @@ hero:
       link: /studio/
       target: _self
     - theme: alt
+      text: Interactive Showcase →
+      link: /guide/showcase
+    - theme: alt
       text: Read Documentation →
       link: /guide/
 

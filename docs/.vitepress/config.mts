@@ -5,6 +5,7 @@ const guideSidebar = [
     text: 'Getting Started',
     items: [
       { text: 'Overview & Studio Guide', link: '/guide/' },
+      { text: 'Interactive Showcase', link: '/guide/showcase' },
       { text: 'Getting Started by Platform', link: '/guide/getting-started' },
       { text: 'Embedded C/C++ (Edge SDK — Experimental)', link: '/guide/edge-sdk' },
       { text: 'ESP32-C3 OLED Handheld CAD Example', link: '/guide/esp32c3-oled-cad' },
