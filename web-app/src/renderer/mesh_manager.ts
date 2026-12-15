@@ -38,6 +38,9 @@ export class MeshManager {
     const solidMaterial = new THREE.MeshNormalMaterial({
       side: THREE.DoubleSide,
       flatShading: false,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1,
     });
     this.defaultSolidMaterial = solidMaterial;
 
@@ -264,6 +267,26 @@ export class MeshManager {
       return mat.wireframe;
     }
     return false;
+  }
+
+  public setPartEdges(edgeVertices: Float32Array): void {
+    const edgeGeom = new THREE.BufferGeometry();
+    if (edgeVertices.length >= 6) {
+      edgeGeom.setAttribute('position', new THREE.BufferAttribute(edgeVertices, 3));
+      edgeGeom.computeBoundingBox();
+      edgeGeom.computeBoundingSphere();
+    }
+    this.edgeLines.geometry.dispose();
+    this.edgeLines.geometry = edgeGeom;
+  }
+
+  public setPartEdgesVisible(visible: boolean): boolean {
+    this.edgeLines.visible = visible;
+    return this.edgeLines.visible;
+  }
+
+  public isPartEdgesVisible(): boolean {
+    return this.edgeLines.visible;
   }
 
   /**

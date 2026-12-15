@@ -1494,53 +1494,134 @@ export async function evalCDML(xmlString, importsMap, exportOpts) {
     const proc = globalAny.process;
     const isNode = typeof proc !== 'undefined' && proc.versions?.node;
     if (isNode) {
-        const urlMod = await Function('return import("node:url")')();
-        const pathMod = await Function('return import("node:path")')();
-        const fsMod = await Function('return import("node:fs")')();
-        const scriptDir = pathMod.dirname(urlMod.fileURLToPath(import.meta.url));
-        const repoRoot = pathMod.resolve(scriptDir, '..', '..', '..');
-        const candidates = [
-            pathMod.resolve(repoRoot, 'kernel-zig', 'zig-out', 'bin', 'cad_core.wasm'),
-            pathMod.resolve(repoRoot, 'kernel-zig', 'zig-out', 'bin', 'cad_kernel.wasm'),
-            pathMod.resolve(scriptDir, '..', 'cad_core.wasm'),
-            pathMod.resolve(scriptDir, 'cad_core.wasm'),
-            pathMod.resolve(repoRoot, 'web-app', 'public', 'cad_core.wasm'),
-            pathMod.resolve(repoRoot, 'web-app', 'public', 'cad_kernel.wasm'),
-        ];
-        const wasmPath = candidates.find((p) => fsMod.existsSync(p));
-        if (!wasmPath) {
+        const { instance, memory } = await instantiateNodeCdmlWasm();
+        if (!instance || !memory) {
             return new CdmlEvaluationResult(-1, 'OpenCAD WebAssembly kernel (cad_core.wasm) not found', new Map(), '', new Uint8Array(0));
         }
-        const wasmBytes = fsMod.readFileSync(wasmPath);
-        const wasmModule = await WebAssembly.compile(wasmBytes);
-        const mem = new WebAssembly.Memory({ initial: 128, maximum: 4096, shared: true });
-        const importObj = {
-            env: { memory: mem },
-            opencad: {
-                field_alloc: () => 0,
-                field_eval_scalar: () => 0.0,
-                field_eval_vec3: () => { },
-                cmd_write: () => { },
-            },
-        };
-        let instance;
-        try {
-            instance = await WebAssembly.instantiate(wasmModule, importObj);
-        }
-        catch {
-            const unsharedMem = new WebAssembly.Memory({ initial: 128, maximum: 4096, shared: false });
-            instance = await WebAssembly.instantiate(wasmModule, {
-                ...importObj,
-                env: { memory: unsharedMem },
-            });
-            return runWasmInstance(instance, unsharedMem, xmlString, effectiveImports, exportOpts);
-        }
-        return runWasmInstance(instance, mem, xmlString, effectiveImports, exportOpts);
+        return runWasmInstance(instance, memory, xmlString, effectiveImports, exportOpts);
     }
     return new CdmlEvaluationResult(0, '', new Map(), '', new Uint8Array(0));
 }
+async function instantiateNodeCdmlWasm() {
+    const urlMod = await Function('return import("node:url")')();
+    const pathMod = await Function('return import("node:path")')();
+    const fsMod = await Function('return import("node:fs")')();
+    const scriptDir = pathMod.dirname(urlMod.fileURLToPath(import.meta.url));
+    const repoRoot = pathMod.resolve(scriptDir, '..', '..', '..');
+    const candidates = [
+        pathMod.resolve(repoRoot, 'kernel-zig', 'zig-out', 'bin', 'cad_core.wasm'),
+        pathMod.resolve(repoRoot, 'kernel-zig', 'zig-out', 'bin', 'cad_kernel.wasm'),
+        pathMod.resolve(scriptDir, '..', 'cad_core.wasm'),
+        pathMod.resolve(scriptDir, 'cad_core.wasm'),
+        pathMod.resolve(repoRoot, 'web-app', 'public', 'cad_core.wasm'),
+        pathMod.resolve(repoRoot, 'web-app', 'public', 'cad_kernel.wasm'),
+    ];
+    const wasmPath = candidates.find((p) => fsMod.existsSync(p));
+    if (!wasmPath)
+        return { instance: null, memory: null };
+    const wasmBytes = fsMod.readFileSync(wasmPath);
+    const wasmModule = await WebAssembly.compile(wasmBytes);
+    const mem = new WebAssembly.Memory({ initial: 128, maximum: 4096, shared: true });
+    const importObj = {
+        env: { memory: mem },
+        opencad: {
+            field_alloc: () => 0,
+            field_eval_scalar: () => 0.0,
+            field_eval_vec3: () => { },
+            cmd_write: () => { },
+        },
+    };
+    try {
+        const instance = await WebAssembly.instantiate(wasmModule, importObj);
+        return { instance, memory: mem };
+    }
+    catch {
+        const unsharedMem = new WebAssembly.Memory({ initial: 128, maximum: 4096, shared: false });
+        const instance = await WebAssembly.instantiate(wasmModule, {
+            ...importObj,
+            env: { memory: unsharedMem },
+        });
+        return { instance, memory: unsharedMem };
+    }
+}
 export async function exportCDML(xmlString, options) {
     return evalCDML(xmlString, options.importsMap, options);
+}
+/**
+ * Headlessly evaluate a CDML document and render an orthographic/isometric view via `a3drlib`
+ * purely inside Zig/WASM (PNG, PPM, BMP raster or layered SVG, DXF vector) with zero browser dependency.
+ */
+export async function renderCDML(xmlString, options) {
+    const view = options.view ?? 'iso';
+    const viewPresetMap = { front: 0, top: 1, right: 2, iso: 3 };
+    const presetId = viewPresetMap[view] ?? 3;
+    const globalAny = globalThis;
+    const proc = globalAny.process;
+    if (!(typeof proc !== 'undefined' && proc.versions?.node)) {
+        return { status: -1, diagnostic: 'renderCDML requires Node.js WASM host', format: options.format, view, bytes: new Uint8Array(0), vertexCount: 0, triangleCount: 0 };
+    }
+    const { instance, memory } = await instantiateNodeCdmlWasm();
+    if (!instance || !memory) {
+        return { status: -1, diagnostic: 'OpenCAD WebAssembly kernel (cad_kernel.wasm) not found', format: options.format, view, bytes: new Uint8Array(0), vertexCount: 0, triangleCount: 0 };
+    }
+    const evalRes = runWasmInstance(instance, memory, xmlString, options.importsMap);
+    if (evalRes.status !== 0) {
+        return {
+            status: evalRes.status,
+            diagnostic: evalRes.diagnostic,
+            format: options.format,
+            view,
+            bytes: new Uint8Array(0),
+            vertexCount: evalRes.vertexCount,
+            triangleCount: evalRes.triangleCount,
+        };
+    }
+    const api = instance.exports;
+    const includeHidden = options.hidden ? 1 : 0;
+    const withCenterlines = options.centerlines !== false;
+    let edgeMask = options.edgeMask ?? 0;
+    if (edgeMask === 0 && withCenterlines) {
+        edgeMask = 0x1F; // BOUNDARY | CREASE | BREP | SILHOUETTE | CENTERLINE
+    }
+    else if (edgeMask === 0) {
+        edgeMask = 0x0F;
+    }
+    let outBytes = new Uint8Array(0);
+    if (options.format === 'svg' || options.format === 'dxf') {
+        const rSt = options.format === 'svg'
+            ? Number(api.hlr_project_active_svg(presetId, edgeMask, includeHidden))
+            : Number(api.hlr_project_active_dxf(presetId, edgeMask, includeHidden));
+        if (rSt !== 0) {
+            return { status: rSt, diagnostic: `HLR ${options.format.toUpperCase()} projection failed (${rSt})`, format: options.format, view, bytes: new Uint8Array(0), vertexCount: evalRes.vertexCount, triangleCount: evalRes.triangleCount };
+        }
+        const ptr = Number(api.get_hlr_ptr());
+        const len = Number(api.get_hlr_len());
+        if (ptr && len > 0)
+            outBytes = new Uint8Array(memory.buffer, ptr, len).slice();
+    }
+    else {
+        const width = Math.max(64, Math.min(4096, Math.round(options.width ?? 1024)));
+        const height = Math.max(64, Math.min(4096, Math.round(options.height ?? 768)));
+        const fmtId = options.format === 'ppm' ? 0 : options.format === 'bmp' ? 1 : 2;
+        const flags = (includeHidden ? 0x01 : 0) | (options.shaded !== false ? 0x02 : 0) | (withCenterlines ? 0x04 : 0);
+        const rSt = Number(api.hlr_render_active_image(presetId, width, height, fmtId, edgeMask, flags));
+        if (rSt !== 0) {
+            return { status: rSt, diagnostic: `CPU software raster render failed (${rSt})`, format: options.format, view, bytes: new Uint8Array(0), vertexCount: evalRes.vertexCount, triangleCount: evalRes.triangleCount };
+        }
+        const ptr = Number(api.get_render_ptr());
+        const len = Number(api.get_render_len());
+        if (ptr && len > 0)
+            outBytes = new Uint8Array(memory.buffer, ptr, len).slice();
+    }
+    return {
+        status: 0,
+        diagnostic: evalRes.diagnostic,
+        format: options.format,
+        view,
+        bytes: outBytes,
+        vertexCount: evalRes.vertexCount,
+        triangleCount: evalRes.triangleCount,
+    };
 }
 export const eval_cdml = evalCDML;
 function runWasmInstance(instance, mem, xmlString, importsMap, exportOpts) {

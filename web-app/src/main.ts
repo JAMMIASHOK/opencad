@@ -263,6 +263,7 @@ async function initApp() {
   const btnReset = document.getElementById('btn-reset-code');
   const btnScreenshot = document.getElementById('btn-screenshot');
   const btnCameraFit = document.getElementById('btn-camera-fit');
+  const btnToggleEdges = document.getElementById('btn-toggle-edges');
   const btnToggleWireframe = document.getElementById('btn-toggle-wireframe');
   const btnToggleGui = document.getElementById('btn-toggle-gui');
   const btnToggleTheme = document.getElementById('btn-toggle-theme');
@@ -414,6 +415,9 @@ async function initApp() {
           if (brandMark) brandMark.innerHTML = renderControlMarkSvg(20, 'nominal');
           if (res.mesh) {
             viewer.meshManager.updateFromCdmlMesh(res.mesh);
+            if (partEdgeState.partEdges) {
+              void refreshPartEdges().then(() => viewer.meshManager.setPartEdgesVisible(true));
+            }
             updateTelemetry(res.probes);
             if (statTriangles) statTriangles.textContent = String(res.mesh.triangleCount);
             if (statVertices) statVertices.textContent = String(res.mesh.vertexCount);
@@ -458,6 +462,15 @@ async function initApp() {
           void flushParamUpdates();
         }, 60);
       },
+      edgeOverlay: exportsFilter ? undefined : { partEdges: false, silhouettes: true, creases: true },
+      onEdgeOverlayChange: async (opts) => {
+        partEdgeState = { ...opts };
+        if (opts.partEdges) {
+          await refreshPartEdges();
+        }
+        viewer.meshManager.setPartEdgesVisible(opts.partEdges);
+        btnToggleEdges?.classList.toggle('active', opts.partEdges);
+      },
       onAction: async (actionId: string) => {
         try {
           if (actionId === 'step') {
@@ -466,6 +479,15 @@ async function initApp() {
           } else if (actionId === 'stl') {
             const stlData = await bridge.exportCDMLStl();
             downloadFile(stlData, 'model.stl', 'application/octet-stream');
+          } else if (actionId === 'svg') {
+            const svgStr = await bridge.exportCDMLSvg('iso', 0, true);
+            downloadFile(svgStr, 'model-iso.svg', 'image/svg+xml');
+          } else if (actionId === 'dxf') {
+            const dxfStr = await bridge.exportCDMLDxf('iso', 0, true);
+            downloadFile(dxfStr, 'model-iso.dxf', 'application/dxf');
+          } else if (actionId === 'png') {
+            const pngBytes = await bridge.renderCDMLImage({ format: 'png', viewPreset: 'iso', width: 1024, height: 768, hidden: true, shaded: true, centerlines: true });
+            downloadFile(pngBytes, 'model-iso.png', 'image/png');
           }
         } catch (err) {
           console.error('Export failed:', actionId, err);
@@ -481,6 +503,20 @@ async function initApp() {
   let currentDocUrl = window.location.href;
   let activeProbeIds: string[] = [];
   let activeVolumeProbeId: string | null = null;
+  let partEdgeState = { partEdges: false, silhouettes: true, creases: true };
+
+  const refreshPartEdges = async () => {
+    try {
+      let mask = 0x01; // BOUNDARY
+      if (partEdgeState.creases) mask |= 0x02 | 0x04; // CREASE | BREP_EXPLICIT
+      if (partEdgeState.silhouettes) mask |= 0x08; // SILHOUETTE
+      const dir = viewer.camera.position.clone().sub(viewer.controls.target).normalize();
+      const edges = await bridge.extractCDMLPartEdges(mask, [dir.x || 1, dir.y || 1, dir.z || 1]);
+      viewer.meshManager.setPartEdges(edges);
+    } catch (err) {
+      console.warn('Part edge extraction failed:', err);
+    }
+  };
 
   const computeMeshVolumeMm3 = (): number | null => {
     const geom = viewer.meshManager.solidMesh?.geometry;
@@ -579,6 +615,9 @@ async function initApp() {
         if (res.mesh) {
           viewer.meshManager.updateFromCdmlMesh(res.mesh);
           viewer.fitCameraToMesh(true);
+          if (partEdgeState.partEdges) {
+            void refreshPartEdges().then(() => viewer.meshManager.setPartEdgesVisible(true));
+          }
           updateTelemetry(res.probes);
           if (statTriangles) statTriangles.textContent = String(res.mesh.triangleCount);
           if (statVertices) statVertices.textContent = String(res.mesh.vertexCount);
@@ -600,9 +639,12 @@ async function initApp() {
               isPublic: true,
             };
           }
-          const exportsToSet = exportsFilter
-            ? exportsFilter
-            : (res.exports.length > 0 ? res.exports : ['step', 'stl']);
+          const baseExports = res.exports.length > 0 ? res.exports : ['step', 'stl'];
+          const fullExports = [...baseExports];
+          for (const extraExp of ['svg', 'dxf', 'png']) {
+            if (!fullExports.includes(extraExp)) fullExports.push(extraExp);
+          }
+          const exportsToSet = exportsFilter ? exportsFilter : fullExports;
           const probesToSet = probesFilter
             ? probesFilter
             : Object.keys(res.probes);
@@ -613,6 +655,7 @@ async function initApp() {
             exports: exportsToSet,
             params: paramsMap,
             probeValues: res.probes,
+            edgeOverlay: exportsFilter ? undefined : { ...partEdgeState },
           });
         }
       } else {
@@ -751,6 +794,20 @@ async function initApp() {
   if (btnCameraFit) {
     btnCameraFit.addEventListener('click', () => {
       viewer.fitCameraToMesh(true);
+    });
+  }
+
+  if (btnToggleEdges) {
+    btnToggleEdges.addEventListener('click', async () => {
+      partEdgeState.partEdges = !partEdgeState.partEdges;
+      if (partEdgeState.partEdges) {
+        await refreshPartEdges();
+      }
+      viewer.meshManager.setPartEdgesVisible(partEdgeState.partEdges);
+      btnToggleEdges.classList.toggle('active', partEdgeState.partEdges);
+      if (lilController && !exportsFilter) {
+        lilController.setConfig({ edgeOverlay: { ...partEdgeState } });
+      }
     });
   }
 

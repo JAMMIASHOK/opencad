@@ -13,7 +13,16 @@ pub const EDGE_BOUNDARY: u8 = 0x01;
 pub const EDGE_CREASE: u8 = 0x02;
 pub const EDGE_BREP_EXPLICIT: u8 = 0x04;
 pub const EDGE_SILHOUETTE: u8 = 0x08;
+pub const EDGE_CENTERLINE: u8 = 0x10;
 pub const EDGE_ALL_PART: u8 = EDGE_BOUNDARY | EDGE_CREASE | EDGE_BREP_EXPLICIT | EDGE_SILHOUETTE;
+pub const EDGE_ALL_WITH_CENTERLINES: u8 = EDGE_ALL_PART | EDGE_CENTERLINE;
+
+pub const HlrLayer = enum(u8) {
+    visible = 0,
+    hidden = 1,
+    silhouette = 2,
+    centerline = 3,
+};
 
 pub const NONE_IDX: u32 = 0xFFFFFFFF;
 
@@ -95,6 +104,7 @@ pub const HlrSeg = struct {
     bx: f64,
     by: f64,
     visible: bool,
+    layer: HlrLayer = .visible,
 };
 
 pub const PartEdgeMesh = struct {
@@ -516,6 +526,10 @@ pub fn computeHlr(
             }
         }
 
+        const is_sil_only = ((edg.flags & EDGE_SILHOUETTE) != 0) and
+            ((edg.flags & (EDGE_BOUNDARY | EDGE_CREASE | EDGE_BREP_EXPLICIT)) == 0);
+        const vis_layer: HlrLayer = if (is_sil_only) .silhouette else .visible;
+
         var cursor: f64 = 0.0;
         for (0..n_merged + 1) |mi| {
             var seg_lo: f64 = 0;
@@ -531,6 +545,7 @@ pub fn computeHlr(
                         .bx = pa.x + s_hi * (pb.x - pa.x),
                         .by = pa.y + s_hi * (pb.y - pa.y),
                         .visible = true,
+                        .layer = vis_layer,
                     });
                 }
                 seg_lo = merged_lo[mi];
@@ -550,18 +565,197 @@ pub fn computeHlr(
                 .bx = pa.x + seg_hi * (pb.x - pa.x),
                 .by = pa.y + seg_hi * (pb.y - pa.y),
                 .visible = vis,
+                .layer = if (vis) vis_layer else .hidden,
             });
         }
+    }
+
+    if ((edge_mask & EDGE_CENTERLINE) != 0) {
+        try appendCenterlines(allocator, mesh, view, &out);
     }
 
     return out;
 }
 
-/// Export HLR segments to clean engineering SVG (semantic visible/hidden layers).
+const DetectedCircle = struct {
+    center: Vec3,
+    normal: Vec3,
+    radius: f64,
+};
+
+/// Detect planar circular boundary/crease loops (holes, shafts, cylindrical bosses) and append
+/// projected 2D crosshairs and coaxial cylinder axis centerlines onto `.centerline`.
+pub fn appendCenterlines(
+    allocator: std.mem.Allocator,
+    mesh: *const PartEdgeMesh,
+    view: ViewBasis,
+    out: *std.ArrayList(HlrSeg),
+) !void {
+    const nv = mesh.verts.items.len;
+    if (nv < 8 or mesh.edges.items.len < 8) return;
+
+    // Collect feature adjacency over boundary & crease edges
+    var feat_edges: std.ArrayList([2]u32) = .empty;
+    defer feat_edges.deinit(allocator);
+    for (mesh.edges.items) |e| {
+        if ((e.flags & (EDGE_BOUNDARY | EDGE_CREASE)) != 0) {
+            try feat_edges.append(allocator, .{ e.v0, e.v1 });
+        }
+    }
+    if (feat_edges.items.len < 8) return;
+
+    const deg = try allocator.alloc(u32, nv);
+    defer allocator.free(deg);
+    @memset(deg, 0);
+    for (feat_edges.items) |fe| {
+        deg[fe[0]] += 1;
+        deg[fe[1]] += 1;
+    }
+
+    // Build simple-cycle lookup (only degree-2 feature chain vertices can form isolated circular rings)
+    const n_adj = try allocator.alloc([2]u32, nv);
+    defer allocator.free(n_adj);
+    @memset(n_adj, .{ NONE_IDX, NONE_IDX });
+    for (feat_edges.items) |fe| {
+        if (deg[fe[0]] == 2 and deg[fe[1]] == 2) {
+            if (n_adj[fe[0]][0] == NONE_IDX) n_adj[fe[0]][0] = fe[1] else n_adj[fe[0]][1] = fe[1];
+            if (n_adj[fe[1]][0] == NONE_IDX) n_adj[fe[1]][0] = fe[0] else n_adj[fe[1]][1] = fe[0];
+        }
+    }
+
+    const visited = try allocator.alloc(bool, nv);
+    defer allocator.free(visited);
+    @memset(visited, false);
+
+    var loop_pts: std.ArrayList(Vec3) = .empty;
+    defer loop_pts.deinit(allocator);
+    var circles: std.ArrayList(DetectedCircle) = .empty;
+    defer circles.deinit(allocator);
+
+    for (0..nv) |start_i| {
+        if (deg[start_i] != 2 or visited[start_i]) continue;
+        loop_pts.clearRetainingCapacity();
+
+        var prev: u32 = NONE_IDX;
+        var cur: u32 = @intCast(start_i);
+        var closed = false;
+        while (cur != NONE_IDX and !visited[cur] and loop_pts.items.len < 2048) {
+            visited[cur] = true;
+            try loop_pts.append(allocator, mesh.verts.items[cur]);
+            const nb = n_adj[cur];
+            const next_v = if (nb[0] != prev) nb[0] else nb[1];
+            if (next_v == @as(u32, @intCast(start_i)) and loop_pts.items.len >= 3) {
+                closed = true;
+                break;
+            }
+            prev = cur;
+            cur = next_v;
+        }
+        if (!closed or loop_pts.items.len < 8) continue;
+
+        const pts = loop_pts.items;
+        var center = Vec3{ .x = 0, .y = 0, .z = 0 };
+        for (pts) |p| {
+            center.x += p.x;
+            center.y += p.y;
+            center.z += p.z;
+        }
+        const inv_k = 1.0 / @as(f64, @floatFromInt(pts.len));
+        center.x *= inv_k;
+        center.y *= inv_k;
+        center.z *= inv_k;
+
+        // Newell plane normal
+        var n_acc = Vec3{ .x = 0, .y = 0, .z = 0 };
+        for (0..pts.len) |idx| {
+            const p0 = pts[idx].sub(center);
+            const p1 = pts[(idx + 1) % pts.len].sub(center);
+            const cr = p0.cross(p1);
+            n_acc.x += cr.x;
+            n_acc.y += cr.y;
+            n_acc.z += cr.z;
+        }
+        const n = n_acc.normalize();
+        if (n.dot(n) < 0.5) continue;
+
+        var r_sum: f64 = 0;
+        for (pts) |p| {
+            const d = p.sub(center);
+            r_sum += @sqrt(d.dot(d));
+        }
+        const radius = r_sum * inv_k;
+        if (!(radius > 0.25)) continue;
+
+        var is_circle = true;
+        for (pts) |p| {
+            const d = p.sub(center);
+            const dist = @sqrt(d.dot(d));
+            const plane_off = @abs(d.dot(n));
+            if (@abs(dist - radius) > 0.03 * radius or plane_off > 0.03 * radius) {
+                is_circle = false;
+                break;
+            }
+        }
+        if (!is_circle) continue;
+
+        var dup_c = false;
+        for (circles.items) |ex| {
+            const dc = ex.center.sub(center);
+            if (dc.dot(dc) < 0.01 and @abs(ex.radius - radius) < 0.05 and @abs(ex.normal.dot(n)) > 0.98) {
+                dup_c = true;
+                break;
+            }
+        }
+        if (!dup_c) {
+            try circles.append(allocator, .{ .center = center, .normal = n, .radius = radius });
+        }
+    }
+
+    for (circles.items) |c| {
+        const up_ref = if (@abs(c.normal.z) < 0.9) Vec3{ .x = 0, .y = 0, .z = 1 } else Vec3{ .x = 1, .y = 0, .z = 0 };
+        const b1 = up_ref.cross(c.normal).normalize();
+        const b2 = c.normal.cross(b1).normalize();
+        const span = c.radius * 1.15;
+
+        const a0 = projectPoint(view, .{ .x = c.center.x - b1.x * span, .y = c.center.y - b1.y * span, .z = c.center.z - b1.z * span });
+        const a1 = projectPoint(view, .{ .x = c.center.x + b1.x * span, .y = c.center.y + b1.y * span, .z = c.center.z + b1.z * span });
+        if (@abs(a1.x - a0.x) > 1e-6 or @abs(a1.y - a0.y) > 1e-6) {
+            try out.append(allocator, .{ .ax = a0.x, .ay = a0.y, .bx = a1.x, .by = a1.y, .visible = true, .layer = .centerline });
+        }
+
+        const c0 = projectPoint(view, .{ .x = c.center.x - b2.x * span, .y = c.center.y - b2.y * span, .z = c.center.z - b2.z * span });
+        const c1 = projectPoint(view, .{ .x = c.center.x + b2.x * span, .y = c.center.y + b2.y * span, .z = c.center.z + b2.z * span });
+        if (@abs(c1.x - c0.x) > 1e-6 or @abs(c1.y - c0.y) > 1e-6) {
+            try out.append(allocator, .{ .ax = c0.x, .ay = c0.y, .bx = c1.x, .by = c1.y, .visible = true, .layer = .centerline });
+        }
+    }
+
+    // Emit coaxial shaft / hole axis lines connecting matching circular end-rings
+    for (0..circles.items.len) |i| {
+        for (i + 1..circles.items.len) |j| {
+            const ci = circles.items[i];
+            const cj = circles.items[j];
+            if (@abs(ci.normal.dot(cj.normal)) < 0.99) continue;
+            if (@abs(ci.radius - cj.radius) > 0.05 * @max(ci.radius, cj.radius)) continue;
+            const delta = cj.center.sub(ci.center);
+            const ax_dist = @abs(delta.dot(ci.normal));
+            if (ax_dist < 0.2 * ci.radius) continue;
+            const perp_vec = delta.sub(.{ .x = ci.normal.x * delta.dot(ci.normal), .y = ci.normal.y * delta.dot(ci.normal), .z = ci.normal.z * delta.dot(ci.normal) });
+            if (@sqrt(perp_vec.dot(perp_vec)) > 0.05 * ci.radius) continue;
+            const p0 = projectPoint(view, ci.center);
+            const p1 = projectPoint(view, cj.center);
+            if (@abs(p1.x - p0.x) > 1e-6 or @abs(p1.y - p0.y) > 1e-6) {
+                try out.append(allocator, .{ .ax = p0.x, .ay = p0.y, .bx = p1.x, .by = p1.y, .visible = true, .layer = .centerline });
+            }
+        }
+    }
+}
+
+/// Export HLR segments to 4-layer semantic engineering SVG (hidden, centerline, visible, silhouette).
 pub fn exportSvg(allocator: std.mem.Allocator, segs: []const HlrSeg, scale: f64) ![]u8 {
     var buf: std.ArrayList(u8) = .empty;
     errdefer buf.deinit(allocator);
-    try buf.ensureTotalCapacity(allocator, 512 + segs.len * 76);
+    try buf.ensureTotalCapacity(allocator, 768 + segs.len * 76);
 
     var minx: f64 = 1e300;
     var maxx: f64 = -1e300;
@@ -592,14 +786,28 @@ pub fn exportSvg(allocator: std.mem.Allocator, segs: []const HlrSeg, scale: f64)
         \\
     , .{ vx, vy, vw, vh, vw, vh });
     for (segs) |s| {
-        if (s.visible) continue;
+        if (s.layer != .hidden) continue;
+        try buf.print(allocator, "    <line x1=\"{d:.4}\" y1=\"{d:.4}\" x2=\"{d:.4}\" y2=\"{d:.4}\"/>\n", .{
+            s.ax * scale, -s.ay * scale, s.bx * scale, -s.by * scale,
+        });
+    }
+    try buf.appendSlice(allocator, "  </g>\n  <g id=\"centerline\" stroke=\"#0C71E4\" stroke-width=\"0.22\" stroke-dasharray=\"4.0 1.2 1.0 1.2\" fill=\"none\" stroke-linecap=\"round\">\n");
+    for (segs) |s| {
+        if (s.layer != .centerline) continue;
         try buf.print(allocator, "    <line x1=\"{d:.4}\" y1=\"{d:.4}\" x2=\"{d:.4}\" y2=\"{d:.4}\"/>\n", .{
             s.ax * scale, -s.ay * scale, s.bx * scale, -s.by * scale,
         });
     }
     try buf.appendSlice(allocator, "  </g>\n  <g id=\"visible\" stroke=\"#18181B\" stroke-width=\"0.45\" fill=\"none\" stroke-linecap=\"round\">\n");
     for (segs) |s| {
-        if (!s.visible) continue;
+        if (s.layer != .visible) continue;
+        try buf.print(allocator, "    <line x1=\"{d:.4}\" y1=\"{d:.4}\" x2=\"{d:.4}\" y2=\"{d:.4}\"/>\n", .{
+            s.ax * scale, -s.ay * scale, s.bx * scale, -s.by * scale,
+        });
+    }
+    try buf.appendSlice(allocator, "  </g>\n  <g id=\"silhouette\" stroke=\"#09090B\" stroke-width=\"0.60\" fill=\"none\" stroke-linecap=\"round\">\n");
+    for (segs) |s| {
+        if (s.layer != .silhouette) continue;
         try buf.print(allocator, "    <line x1=\"{d:.4}\" y1=\"{d:.4}\" x2=\"{d:.4}\" y2=\"{d:.4}\"/>\n", .{
             s.ax * scale, -s.ay * scale, s.bx * scale, -s.by * scale,
         });
@@ -608,13 +816,129 @@ pub fn exportSvg(allocator: std.mem.Allocator, segs: []const HlrSeg, scale: f64)
     return buf.toOwnedSlice(allocator);
 }
 
-/// Export HLR segments to AutoCAD R12 ASCII DXF (VISIBLE & HIDDEN layers).
+/// Export HLR segments to AutoCAD R12 ASCII DXF with semantic VISIBLE, HIDDEN, SILHOUETTE, and CENTERLINE layers.
 pub fn exportDxf(allocator: std.mem.Allocator, segs: []const HlrSeg, scale: f64) ![]u8 {
     var buf: std.ArrayList(u8) = .empty;
     errdefer buf.deinit(allocator);
-    try buf.ensureTotalCapacity(allocator, 128 + segs.len * 96);
+    try buf.ensureTotalCapacity(allocator, 512 + segs.len * 96);
 
     try buf.appendSlice(allocator,
+        \\0
+        \\SECTION
+        \\2
+        \\TABLES
+        \\0
+        \\TABLE
+        \\2
+        \\LTYPE
+        \\70
+        \\3
+        \\0
+        \\LTYPE
+        \\2
+        \\CONTINUOUS
+        \\70
+        \\0
+        \\3
+        \\Solid line
+        \\72
+        \\65
+        \\73
+        \\0
+        \\40
+        \\0.0
+        \\0
+        \\LTYPE
+        \\2
+        \\DASHED
+        \\70
+        \\0
+        \\3
+        \\Dashed line
+        \\72
+        \\65
+        \\73
+        \\2
+        \\40
+        \\2.5
+        \\49
+        \\1.5
+        \\49
+        \\-1.0
+        \\0
+        \\LTYPE
+        \\2
+        \\CENTER
+        \\70
+        \\0
+        \\3
+        \\Centerline
+        \\72
+        \\65
+        \\73
+        \\4
+        \\40
+        \\6.2
+        \\49
+        \\3.0
+        \\49
+        \\-1.0
+        \\49
+        \\1.2
+        \\49
+        \\-1.0
+        \\0
+        \\ENDTAB
+        \\0
+        \\TABLE
+        \\2
+        \\LAYER
+        \\70
+        \\4
+        \\0
+        \\LAYER
+        \\2
+        \\VISIBLE
+        \\70
+        \\0
+        \\62
+        \\7
+        \\6
+        \\CONTINUOUS
+        \\0
+        \\LAYER
+        \\2
+        \\HIDDEN
+        \\70
+        \\0
+        \\62
+        \\8
+        \\6
+        \\DASHED
+        \\0
+        \\LAYER
+        \\2
+        \\SILHOUETTE
+        \\70
+        \\0
+        \\62
+        \\7
+        \\6
+        \\CONTINUOUS
+        \\0
+        \\LAYER
+        \\2
+        \\CENTERLINE
+        \\70
+        \\0
+        \\62
+        \\5
+        \\6
+        \\CENTER
+        \\0
+        \\ENDTAB
+        \\0
+        \\ENDSEC
         \\0
         \\SECTION
         \\2
@@ -622,8 +946,17 @@ pub fn exportDxf(allocator: std.mem.Allocator, segs: []const HlrSeg, scale: f64)
         \\
     );
     for (segs) |s| {
-        const layer = if (s.visible) "VISIBLE" else "HIDDEN";
-        const ltype = if (s.visible) "CONTINUOUS" else "DASHED";
+        const layer = switch (s.layer) {
+            .visible => "VISIBLE",
+            .hidden => "HIDDEN",
+            .silhouette => "SILHOUETTE",
+            .centerline => "CENTERLINE",
+        };
+        const ltype = switch (s.layer) {
+            .visible, .silhouette => "CONTINUOUS",
+            .hidden => "DASHED",
+            .centerline => "CENTER",
+        };
         try buf.print(allocator,
             \\0
             \\LINE
@@ -648,6 +981,73 @@ pub fn exportDxf(allocator: std.mem.Allocator, segs: []const HlrSeg, scale: f64)
     }
     try buf.appendSlice(allocator, "0\nENDSEC\n0\nEOF\n");
     return buf.toOwnedSlice(allocator);
+}
+
+test "a3drlib Zig port: 4-layer SVG/DXF emits VISIBLE, HIDDEN, SILHOUETTE, and CENTERLINE for cylindrical loops" {
+    const alloc = std.testing.allocator;
+    // Build a 16-sided closed hexagonal/16-gon cylinder along Z
+    const N: usize = 16;
+    const R: f64 = 10.0;
+    const H: f64 = 20.0;
+    var pos_list: std.ArrayList(f32) = .empty;
+    defer pos_list.deinit(alloc);
+    var idx_list: std.ArrayList(u32) = .empty;
+    defer idx_list.deinit(alloc);
+
+    // bottom center 0, top center 1, bottom ring 2..2+N-1, top ring 2+N..2+2N-1
+    try pos_list.appendSlice(alloc, &[_]f32{ 0, 0, 0, 0, 0, @floatCast(H) });
+    for (0..N) |i| {
+        const th = (2.0 * std.math.pi * @as(f64, @floatFromInt(i))) / @as(f64, @floatFromInt(N));
+        try pos_list.appendSlice(alloc, &[_]f32{ @floatCast(R * @cos(th)), @floatCast(R * @sin(th)), 0 });
+    }
+    for (0..N) |i| {
+        const th = (2.0 * std.math.pi * @as(f64, @floatFromInt(i))) / @as(f64, @floatFromInt(N));
+        try pos_list.appendSlice(alloc, &[_]f32{ @floatCast(R * @cos(th)), @floatCast(R * @sin(th)), @floatCast(H) });
+    }
+    for (0..N) |i| {
+        const b0: u32 = @intCast(2 + i);
+        const b1: u32 = @intCast(2 + (i + 1) % N);
+        const t0: u32 = @intCast(2 + N + i);
+        const t1: u32 = @intCast(2 + N + (i + 1) % N);
+        try idx_list.appendSlice(alloc, &[_]u32{ 0, b1, b0 });
+        try idx_list.appendSlice(alloc, &[_]u32{ 1, t0, t1 });
+        try idx_list.appendSlice(alloc, &[_]u32{ b0, b1, t1 });
+        try idx_list.appendSlice(alloc, &[_]u32{ b0, t1, t0 });
+    }
+
+    var mesh = try PartEdgeMesh.buildFromTessellation(alloc, pos_list.items, idx_list.items, null, 25.0);
+    defer mesh.deinit();
+
+    const view = ViewBasis.fromPreset(.iso);
+    var segs = try computeHlr(alloc, &mesh, view, EDGE_ALL_WITH_CENTERLINES, true);
+    defer segs.deinit(alloc);
+
+    var n_vis: usize = 0;
+    var n_hid: usize = 0;
+    var n_sil: usize = 0;
+    var n_cl: usize = 0;
+    for (segs.items) |s| {
+        switch (s.layer) {
+            .visible => n_vis += 1,
+            .hidden => n_hid += 1,
+            .silhouette => n_sil += 1,
+            .centerline => n_cl += 1,
+        }
+    }
+    try std.testing.expect(n_vis > 0);
+    try std.testing.expect(n_hid > 0);
+    try std.testing.expect(n_sil > 0);
+    try std.testing.expect(n_cl >= 4);
+
+    const svg = try exportSvg(alloc, segs.items, 1.0);
+    defer alloc.free(svg);
+    try std.testing.expect(std.mem.indexOf(u8, svg, "id=\"silhouette\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, svg, "id=\"centerline\"") != null);
+
+    const dxf = try exportDxf(alloc, segs.items, 1.0);
+    defer alloc.free(dxf);
+    try std.testing.expect(std.mem.indexOf(u8, dxf, "SILHOUETTE") != null);
+    try std.testing.expect(std.mem.indexOf(u8, dxf, "CENTERLINE") != null);
 }
 
 test "a3drlib Zig port: cube HLR suppresses 6 diagonals and separates visible vs hidden edges" {

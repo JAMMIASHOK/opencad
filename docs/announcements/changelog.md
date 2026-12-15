@@ -5,6 +5,10 @@ All notable changes to OpenCAD, the Zig/WASM kernel, CDML v1.0, Studio, and docu
 ## Unreleased / December 2026
 
 ### Added
+- **Headless CPU Rasterizer (`a3drlib`), 4-Layer Centerline HLR & Web Studio Edge Overlays (`kernel-zig/src/hlr/raster.zig`, `kernel-zig/src/hlr/mod.zig`, `packages/core-sdk/`, `web-app/`):**
+  - Pure-Zig z-buffered software rasterizer (`renderToImage`, `hlr_render_active_image`) encoding shaded + anti-aliased orthographic/isometric views directly to PNG (RFC-1950 zlib), PPM (`P6`), and 24-bit BMP without Chromium, WebGL, or external imaging dependencies.
+  - Coaxial & circular loop centerline detection (`EDGE_CENTERLINE`, `CENTERLINE` DXF `CENTER` linetype + `<g id="centerline">` SVG group) added alongside `visible`, `hidden`, and `silhouette` layers.
+  - Exposed via `renderCDML()` in `@open-cad/core`, CLI `opencad render --format png|ppm|bmp|svg|dxf --view iso|front|top|right`, worker bridge, Studio `Part Edges` dock/controller toggle, and Studio `SVG`/`DXF`/`PNG` exports.
 - **Experimental Embedded CAD Library (`packages/edge-sdk/` / `opencad-edge`, `.github/workflows/edge-sdk-release.yml`):** Added a standalone zero-heap freestanding C99/C++17 microcontroller CAD SDK usable directly from code without CDML, `a3drlib`, or Arduino dependencies (`float` precision; APIs subject to pre-`v2.0` changes):
   - Three compile-time profiles in `oc_config.h`: `OC_PROFILE_TINY` (`0 B` library `.bss` for AVR/Cortex-M0 SDF + raycast + streaming triangles/Binary STL), `OC_PROFILE_COMPACT` (`29,900 B` `.bss` for ESP32-C3/RP2040/RV32 with `512V/768T` B-Rep, `10³` Surface Nets, feature edges, and `oc_scene_t`), and `OC_PROFILE_FULL` (`64,092 B` `.bss`, `1024V/1600T`, `14³` Surface Nets, optional opt-in `-DOC_ENABLE_CDML_EXPORT=1`).
   - Registry manifests (`library.json`, `library.properties`, `idf_component.yml`, `CMakeLists.txt`), C99 + C++17 test suites, AVR/C++ examples, usage guides, and GitHub Actions verification + `git subtree split` release workflow.

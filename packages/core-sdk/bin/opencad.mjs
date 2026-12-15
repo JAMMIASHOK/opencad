@@ -5,16 +5,24 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { exportCDML } from '../dist/index.js';
+import { exportCDML, renderCDML } from '../dist/index.js';
 
 function printUsage() {
   console.error(`Usage:
   opencad export <input.cdml> --format <stl|step> [--ascii] [-o <output>] [--check-manifold]
+  opencad render <input.cdml> --format <png|ppm|bmp|svg|dxf> [--view <iso|front|top|right>] [--width 1024] [--height 768] [--hidden] [--shaded|--wireframe-hlr] [--no-centerlines] [-o <output>]
 
 Options:
-  --format, -f       Output format: stl | step (required)
-  --ascii            Emit ASCII STL instead of Binary STL (only with --format stl)
-  -o, --output       Output file path (defaults to <input>.<stl|step>; use '-' for stdout)
+  --format, -f       Output format (export: stl|step, render: png|ppm|bmp|svg|dxf)
+  --view, -v         Projection view preset for render: iso | front | top | right (default: iso)
+  --width            Raster image width in px (default: 1024)
+  --height           Raster image height in px (default: 768)
+  --hidden           Include dashed occluded hidden edges
+  --shaded           Enable z-buffered shading under HLR edges (default: true for raster)
+  --wireframe-hlr    Disable shaded face fill in raster output
+  --no-centerlines   Omit circular hole/boss centerlines
+  --ascii            Emit ASCII STL instead of Binary STL (only with export --format stl)
+  -o, --output       Output file path (defaults to <input>.<format>; use '-' for stdout)
   --check-manifold   Validate exported STL manifoldness (0 open/non-manifold edges, 0 degenerate facets)
   -h, --help         Show this help message`);
 }
@@ -116,8 +124,8 @@ async function main() {
   }
 
   const subcmd = args[0];
-  if (subcmd !== 'export') {
-    console.error(`Unknown subcommand "${subcmd}". Expected "export".`);
+  if (subcmd !== 'export' && subcmd !== 'render') {
+    console.error(`Unknown subcommand "${subcmd}". Expected "export" or "render".`);
     printUsage();
     process.exit(1);
   }
@@ -127,11 +135,31 @@ async function main() {
   let ascii = false;
   let outPath = null;
   let checkManifold = false;
+  let view = 'iso';
+  let width = 1024;
+  let height = 768;
+  let hidden = false;
+  let shaded = true;
+  let centerlines = true;
 
   for (let i = 1; i < args.length; i++) {
     const a = args[i];
     if (a === '--format' || a === '-f') {
       format = (args[++i] || '').toLowerCase();
+    } else if (a === '--view' || a === '-v') {
+      view = (args[++i] || 'iso').toLowerCase();
+    } else if (a === '--width') {
+      width = Number(args[++i] || 1024);
+    } else if (a === '--height') {
+      height = Number(args[++i] || 768);
+    } else if (a === '--hidden') {
+      hidden = true;
+    } else if (a === '--shaded') {
+      shaded = true;
+    } else if (a === '--wireframe-hlr') {
+      shaded = false;
+    } else if (a === '--no-centerlines') {
+      centerlines = false;
     } else if (a === '--ascii') {
       ascii = true;
     } else if (a === '-o' || a === '--output') {
@@ -147,6 +175,49 @@ async function main() {
       console.error(`Unexpected argument: ${a}`);
       process.exit(1);
     }
+  }
+
+  if (subcmd === 'render') {
+    const validRender = ['png', 'ppm', 'bmp', 'svg', 'dxf'];
+    if (!inputPath || !validRender.includes(format)) {
+      console.error('Missing <input.cdml> or valid --format <png|ppm|bmp|svg|dxf>.');
+      printUsage();
+      process.exit(1);
+    }
+    const absInput = path.resolve(inputPath);
+    const xmlStr = fs.readFileSync(absInput, 'utf8');
+    const importsMap = collectImports(xmlStr, path.dirname(absInput));
+    const res = await renderCDML(xmlStr, {
+      format,
+      view,
+      width,
+      height,
+      hidden,
+      shaded,
+      centerlines,
+      importsMap,
+    });
+    if (res.status !== 0 || !res.bytes || res.bytes.byteLength === 0) {
+      console.error(`OpenCAD render failed (status=0x${res.status.toString(16)}): ${res.diagnostic}`);
+      process.exit(2);
+    }
+    const targetOut = outPath || absInput.replace(/\.(cdml|cdmlc|xml)$/i, '') + '.' + format;
+    if (targetOut === '-') {
+      process.stdout.write(Buffer.from(res.bytes));
+    } else {
+      fs.mkdirSync(path.dirname(path.resolve(targetOut)), { recursive: true });
+      fs.writeFileSync(targetOut, Buffer.from(res.bytes));
+      console.log(JSON.stringify({
+        ok: true,
+        format,
+        view,
+        output: targetOut,
+        bytes: res.bytes.byteLength,
+        vertices: res.vertexCount,
+        triangles: res.triangleCount,
+      }));
+    }
+    return;
   }
 
   if (!inputPath || (format !== 'stl' && format !== 'step')) {

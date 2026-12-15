@@ -56,6 +56,7 @@ pub const assembly_solver = @import("solver/assembly_solver.zig");
 pub const se3 = @import("solver/se3.zig");
 pub const IoMod = @import("io/mod.zig");
 pub const HlrMod = @import("hlr/mod.zig");
+pub const HlrRaster = @import("hlr/raster.zig");
 pub const ImportMod = @import("import/mod.zig");
 pub const ImplicitMod = @import("implicit/mod.zig");
 pub const memory_map = @import("memory_map.zig");
@@ -2102,6 +2103,27 @@ test "Milestone 1B+1C: CDML v1.1 ergonomics (XY chart, polyline, gt assert) + a3
     // Verify 3D part-edge extraction (skips interior mesh diagonals)
     const edge_floats = hlr_extract_part_edges(HlrMod.EDGE_ALL_PART, 1.0, 1.0, 1.0);
     try std.testing.expect(edge_floats > 0 and edge_floats % 6 == 0);
+
+    // Verify 4-layer SVG/DXF with circular bore centerline (edge_mask=0 enables centerlines)
+    try std.testing.expectEqual(@as(u32, 0), hlr_project_active_svg(3, 0, 1));
+    const svg4 = get_hlr_ptr().?[0..get_hlr_len()];
+    try std.testing.expect(std.mem.indexOf(u8, svg4, "id=\"centerline\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, svg4, "<line") != null);
+
+    // Verify pure CPU headless software rasterizer (PNG, PPM, BMP)
+    try std.testing.expectEqual(@as(u32, 0), hlr_render_active_image(3, 128, 96, 2, 0, HlrRaster.FLAG_HIDDEN | HlrRaster.FLAG_SHADED | HlrRaster.FLAG_CENTERLINES));
+    const png_bytes = get_render_ptr().?[0..get_render_len()];
+    try std.testing.expect(png_bytes.len > 100);
+    try std.testing.expect(std.mem.startsWith(u8, png_bytes, &[_]u8{ 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A }));
+
+    try std.testing.expectEqual(@as(u32, 0), hlr_render_active_image(3, 128, 96, 0, 0, HlrRaster.FLAG_SHADED));
+    const ppm_bytes = get_render_ptr().?[0..get_render_len()];
+    try std.testing.expect(std.mem.startsWith(u8, ppm_bytes, "P6\n128 96\n255\n"));
+
+    try std.testing.expectEqual(@as(u32, 0), hlr_render_active_image(3, 128, 96, 1, 0, 0));
+    const bmp_bytes = get_render_ptr().?[0..get_render_len()];
+    try std.testing.expect(bmp_bytes.len == 54 + 128 * 96 * 3 and bmp_bytes[0] == 'B' and bmp_bytes[1] == 'M');
+    hlr_free_buffers();
 }
 
 test "Milestone 2: External DXF import + <variant-set> + sweep evaluation" {
@@ -2626,7 +2648,22 @@ pub export fn cdml_get_probe_value(id_ptr: [*]const u8, id_len: usize, out_f64_p
 // ============================================================================
 
 var wasm_hlr_buf: ?[]u8 = null;
+var wasm_render_buf: ?[]u8 = null;
 var wasm_part_edges_buf: std.ArrayList(f32) = .empty;
+
+pub export fn hlr_free_buffers() void {
+    const alloc = memory.persistent_allocator;
+    if (wasm_hlr_buf) |old| {
+        alloc.free(old);
+        wasm_hlr_buf = null;
+    }
+    if (wasm_render_buf) |old| {
+        alloc.free(old);
+        wasm_render_buf = null;
+    }
+    wasm_part_edges_buf.deinit(alloc);
+    wasm_part_edges_buf = .empty;
+}
 
 fn buildActivePartEdgeMesh(alloc: std.mem.Allocator) !?HlrMod.PartEdgeMesh {
     const pos_ptr = get_positions_ptr() orelse return null;
@@ -2667,7 +2704,7 @@ pub export fn hlr_project_active_svg(view_preset: u32, edge_mask: u32, include_h
             2 => .right,
             else => .iso,
         };
-        const mask: u8 = if (edge_mask == 0) HlrMod.EDGE_ALL_PART else @truncate(edge_mask);
+        const mask: u8 = if (edge_mask == 0) HlrMod.EDGE_ALL_WITH_CENTERLINES else @truncate(edge_mask);
         break :blk HlrMod.computeHlr(alloc, &part_mesh, HlrMod.ViewBasis.fromPreset(preset), mask, include_hidden != 0) catch return 2;
     };
     defer segs.deinit(alloc);
@@ -2692,7 +2729,7 @@ pub export fn hlr_project_active_dxf(view_preset: u32, edge_mask: u32, include_h
             2 => .right,
             else => .iso,
         };
-        const mask: u8 = if (edge_mask == 0) HlrMod.EDGE_ALL_PART else @truncate(edge_mask);
+        const mask: u8 = if (edge_mask == 0) HlrMod.EDGE_ALL_WITH_CENTERLINES else @truncate(edge_mask);
         break :blk HlrMod.computeHlr(alloc, &part_mesh, HlrMod.ViewBasis.fromPreset(preset), mask, include_hidden != 0) catch return 2;
     };
     defer segs.deinit(alloc);
@@ -2741,4 +2778,56 @@ pub export fn get_part_edges_ptr() ?[*]const f32 {
 
 pub export fn get_part_edges_len() u32 {
     return @intCast(wasm_part_edges_buf.items.len);
+}
+
+pub export fn hlr_render_active_image(
+    view_preset: u32,
+    width: u32,
+    height: u32,
+    format_id: u32,
+    edge_mask: u32,
+    flags: u32,
+) u32 {
+    const alloc = memory.persistent_allocator;
+    if (wasm_render_buf) |old| {
+        alloc.free(old);
+        wasm_render_buf = null;
+    }
+    var part_mesh = (buildActivePartEdgeMesh(alloc) catch return 1) orelse return 1;
+    defer part_mesh.deinit();
+
+    const preset: HlrMod.HlrViewPreset = switch (view_preset) {
+        0 => .front,
+        1 => .top,
+        2 => .right,
+        else => .iso,
+    };
+    const view = HlrMod.ViewBasis.fromPreset(preset);
+    const include_hidden = (flags & HlrRaster.FLAG_HIDDEN) != 0;
+    const shaded_fill = (flags & HlrRaster.FLAG_SHADED) != 0;
+    const with_centerlines = (flags & HlrRaster.FLAG_CENTERLINES) != 0;
+
+    var mask: u8 = if (edge_mask == 0) HlrMod.EDGE_ALL_PART else @truncate(edge_mask);
+    if (with_centerlines) mask |= HlrMod.EDGE_CENTERLINE;
+
+    var segs = HlrMod.computeHlr(alloc, &part_mesh, view, mask, include_hidden) catch return 2;
+    defer segs.deinit(alloc);
+
+    const fmt: HlrRaster.ImageFormat = switch (format_id) {
+        0 => .ppm,
+        1 => .bmp,
+        else => .png,
+    };
+    wasm_render_buf = HlrRaster.renderToImage(alloc, &part_mesh, view, segs.items, width, height, fmt, shaded_fill) catch return 3;
+    return 0;
+}
+
+pub export fn get_render_ptr() ?[*]const u8 {
+    if (wasm_render_buf) |b| return b.ptr;
+    return null;
+}
+
+pub export fn get_render_len() usize {
+    if (wasm_render_buf) |b| return b.len;
+    return 0;
 }

@@ -1032,6 +1032,75 @@ self.onmessage = async (e: MessageEvent) => {
     return;
   }
 
+  if (data.type === 'CDML_EXTRACT_PART_EDGES') {
+    const reqId = data.requestId ?? 0;
+    const ok = await ensureKernelWasm();
+    if (!ok || !wasmExports || typeof (wasmExports as any).hlr_extract_part_edges !== 'function') {
+      const empty = new Float32Array(0);
+      self.postMessage({ type: 'CDML_PART_EDGES_EXTRACTED', requestId: reqId, edgeBuf: empty.buffer }, [empty.buffer]);
+      return;
+    }
+    const mask = (data.edgeMask ?? 0x0F) >>> 0;
+    const vd = Array.isArray(data.viewDir) ? data.viewDir : [1, 1, 1];
+    const len = ((wasmExports as any).hlr_extract_part_edges(mask, vd[0], vd[1], vd[2]) ?? 0) >>> 0;
+    const ptr = ((wasmExports as any).get_part_edges_ptr?.() ?? 0) >>> 0;
+    const edges = (ptr && len > 0)
+      ? new Float32Array(sharedWasmMemory.buffer, ptr, len).slice()
+      : new Float32Array(0);
+    self.postMessage({ type: 'CDML_PART_EDGES_EXTRACTED', requestId: reqId, edgeBuf: edges.buffer }, [edges.buffer]);
+    return;
+  }
+
+  if (data.type === 'CDML_EXPORT_SVG' || data.type === 'CDML_EXPORT_DXF') {
+    const reqId = data.requestId ?? 0;
+    const isSvg = data.type === 'CDML_EXPORT_SVG';
+    const respType = isSvg ? 'CDML_SVG_EXPORTED' : 'CDML_DXF_EXPORTED';
+    const ok = await ensureKernelWasm();
+    if (!ok || !wasmExports) {
+      self.postMessage({ type: respType, requestId: reqId, text: '' });
+      return;
+    }
+    const presetMap: Record<string, number> = { front: 0, top: 1, right: 2, iso: 3 };
+    const preset = typeof data.viewPreset === 'number' ? data.viewPreset : (presetMap[String(data.viewPreset || 'iso')] ?? 3);
+    const mask = (data.edgeMask ?? 0) >>> 0;
+    const hidden = data.includeHidden ? 1 : 0;
+    const st = isSvg
+      ? Number((wasmExports as any).hlr_project_active_svg?.(preset, mask, hidden) ?? 1)
+      : Number((wasmExports as any).hlr_project_active_dxf?.(preset, mask, hidden) ?? 1);
+    const ptr = ((wasmExports as any).get_hlr_ptr?.() ?? 0) >>> 0;
+    const len = ((wasmExports as any).get_hlr_len?.() ?? 0) >>> 0;
+    const text = (st === 0 && ptr && len > 0)
+      ? new TextDecoder().decode(new Uint8Array(sharedWasmMemory.buffer, ptr, len).slice())
+      : '';
+    self.postMessage({ type: respType, requestId: reqId, text });
+    return;
+  }
+
+  if (data.type === 'CDML_RENDER_IMAGE') {
+    const reqId = data.requestId ?? 0;
+    const ok = await ensureKernelWasm();
+    if (!ok || !wasmExports || typeof (wasmExports as any).hlr_render_active_image !== 'function') {
+      const empty = new Uint8Array(0);
+      self.postMessage({ type: 'CDML_IMAGE_RENDERED', requestId: reqId, imageBuf: empty.buffer }, [empty.buffer]);
+      return;
+    }
+    const presetMap: Record<string, number> = { front: 0, top: 1, right: 2, iso: 3 };
+    const preset = typeof data.viewPreset === 'number' ? data.viewPreset : (presetMap[String(data.viewPreset || 'iso')] ?? 3);
+    const width = (data.width ?? 1024) >>> 0;
+    const height = (data.height ?? 768) >>> 0;
+    const formatId = (data.formatId ?? 2) >>> 0;
+    const mask = (data.edgeMask ?? 0) >>> 0;
+    const flags = (data.flags ?? 0x06) >>> 0;
+    const st = Number((wasmExports as any).hlr_render_active_image(preset, width, height, formatId, mask, flags));
+    const ptr = ((wasmExports as any).get_render_ptr?.() ?? 0) >>> 0;
+    const len = ((wasmExports as any).get_render_len?.() ?? 0) >>> 0;
+    const imgBuf = (st === 0 && ptr && len > 0)
+      ? new Uint8Array(sharedWasmMemory.buffer, ptr, len).slice()
+      : new Uint8Array(0);
+    self.postMessage({ type: 'CDML_IMAGE_RENDERED', requestId: reqId, imageBuf: imgBuf.buffer }, [imgBuf.buffer]);
+    return;
+  }
+
   if (data.type === 'GENERATE') {
     const req = data as SolidGenerationRequest & { requestId?: number };
     const requestId = req.requestId ?? 0;

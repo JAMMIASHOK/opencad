@@ -7,7 +7,7 @@
 [![Docs Portal](https://img.shields.io/badge/Docs_Portal-hassaanmaqsood.github.io%2Fopencad-0A50A8?style=for-the-badge)](https://hassaanmaqsood.github.io/opencad/)
 [![FEAScript Loop Demo](https://img.shields.io/badge/FEAScript_FEM_Loop-Live_Demo-18181B?style=for-the-badge)](https://hassaanmaqsood.github.io/opencad/feascript-demo.html)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-green.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Zig Tests](https://img.shields.io/badge/Zig_Unit_Tests-195%2F195_Passed-brightgreen.svg)](./kernel-zig)
+[![Zig Tests](https://img.shields.io/badge/Zig_Unit_Tests-197%2F197_Passed-brightgreen.svg)](./kernel-zig)
 [![Verification Gates](https://img.shields.io/badge/Verification_Gates-All_10_Passed-success.svg)](./scripts/verify_gates.sh)
 
 ---
@@ -270,9 +270,9 @@ An experimental freestanding C99/C++17 library lives in [`packages/edge-sdk/`](.
 - Replaced independent recursive CSG splitting with conformal Red-Green pre-refinement (`refineAndClipCsgOperand`) and shared per-edge zero-crossing caching, plus crease-faithful `emitQuad` diagonals and post-DC 2-manifold crease-alignment flips / link-condition needle collapses (`alignSharpCreasesAndCollapseNeedles`) — yielding `0` degenerate facets across all 22 models and `0` needles on the Studio welcoming torus (`a3drlib` HLR sawtooth spikes removed).
 - Ongoing collar rim-chord bridging continues to tighten residual open edges on multi-part curved hybrid CSG cuts.
 
-### Track 2: Headless Browser-Free Rendering (`a3drlib`) & 2D Vector Export
-- Render orthographic and isometric views directly from `a3drlib`'s CPU software rasterizer to PNG/PPM/BMP image files inside native CLI/CI pipelines—with zero browser, Playwright, or GPU dependency.
-- Expose full SVG and DXF technical drawing exports with semantic visible, hidden-dashed, silhouette, and centerline layers plus interactive Studio edge toggles.
+### Track 2: Headless Browser-Free Rendering (`a3drlib`) & 2D Vector Export *(Shipped)*
+- Pure-Zig CPU software rasterizer (`kernel-zig/src/hlr/raster.zig`) renders orthographic and isometric views with shaded polygons, z-buffered anti-aliased silhouettes, visible/hidden/centerline strokes directly to binary **PNG**, **PPM (P6)**, and **BMP (24-bit)** images via `opencad render` CLI and `renderCDML()` SDK with zero browser, Playwright, or GPU dependency.
+- Full 4-layer **SVG** and **DXF (R12)** technical drawing exports (`visible`, `hidden`, `silhouette`, and coaxial/circular `centerline` layers) integrated across Zig ABI (`hlr_render_active_image`), worker bridge, and Web Studio (`Part Edges` overlay + PNG/SVG/DXF exports).
 
 ### Track 3: Dynamic Section Views
 - Add a `<section-view>` element to CDML to define cutting planes in technical drawings.

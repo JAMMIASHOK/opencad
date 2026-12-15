@@ -2697,6 +2697,44 @@ typedef struct cad_field_slot_header_s {
     uint32_t reserved;       /* 0x3C: reserved (0) */
 } cad_field_slot_header_t;
 
+/* ------------------------------------------------------------------------- */
+/* Headless CPU Rasterizer, 4-Layer HLR Vector Export & Part Edges           */
+/* ------------------------------------------------------------------------- */
+#define CAD_HLR_EDGE_BOUNDARY   0x01U
+#define CAD_HLR_EDGE_CREASE     0x02U
+#define CAD_HLR_EDGE_BREP       0x04U
+#define CAD_HLR_EDGE_SILHOUETTE 0x08U
+#define CAD_HLR_EDGE_CENTERLINE 0x10U
+
+#define CAD_RENDER_FORMAT_PPM   0U
+#define CAD_RENDER_FORMAT_BMP   1U
+#define CAD_RENDER_FORMAT_PNG   2U
+
+#define CAD_RENDER_FLAG_HIDDEN      (1U << 0)
+#define CAD_RENDER_FLAG_SHADED      (1U << 1)
+#define CAD_RENDER_FLAG_CENTERLINES (1U << 2)
+
+uint32_t hlr_project_active_svg(uint32_t view_preset, uint32_t edge_mask, uint32_t include_hidden);
+uint32_t hlr_project_active_dxf(uint32_t view_preset, uint32_t edge_mask, uint32_t include_hidden);
+const uint8_t* get_hlr_ptr(void);
+size_t get_hlr_len(void);
+
+uint32_t hlr_extract_part_edges(uint32_t edge_mask, float vx, float vy, float vz);
+const float* get_part_edges_ptr(void);
+uint32_t get_part_edges_len(void);
+
+uint32_t hlr_render_active_image(
+    uint32_t view_preset,
+    uint32_t width,
+    uint32_t height,
+    uint32_t format_id,
+    uint32_t edge_mask,
+    uint32_t flags
+);
+const uint8_t* get_render_ptr(void);
+size_t get_render_len(void);
+void hlr_free_buffers(void);
+
 #ifdef __cplusplus
 }
 #endif

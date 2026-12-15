@@ -76,6 +76,10 @@ export class CadWorkerBridge {
   private pendingCdmlVarRequests = new Map<number, { resolve: (val: any) => void; reject: (err: any) => void }>();
   private pendingCdmlStepRequests = new Map<number, { resolve: (val: string) => void; reject: (err: any) => void }>();
   private pendingCdmlStlRequests = new Map<number, { resolve: (val: Uint8Array) => void; reject: (err: any) => void }>();
+  private pendingCdmlEdgesRequests = new Map<number, { resolve: (val: Float32Array) => void; reject: (err: any) => void }>();
+  private pendingCdmlSvgRequests = new Map<number, { resolve: (val: string) => void; reject: (err: any) => void }>();
+  private pendingCdmlDxfRequests = new Map<number, { resolve: (val: string) => void; reject: (err: any) => void }>();
+  private pendingCdmlImageRequests = new Map<number, { resolve: (val: Uint8Array) => void; reject: (err: any) => void }>();
   private nextRequestId = 1;
 
   constructor() {
@@ -168,6 +172,42 @@ export class CadWorkerBridge {
       if (pending) {
         this.pendingCdmlStlRequests.delete(data.requestId);
         pending.resolve(new Uint8Array(data.stlBuf));
+      }
+      return;
+    }
+
+    if (data.type === 'CDML_PART_EDGES_EXTRACTED') {
+      const pending = this.pendingCdmlEdgesRequests.get(data.requestId);
+      if (pending) {
+        this.pendingCdmlEdgesRequests.delete(data.requestId);
+        pending.resolve(new Float32Array(data.edgeBuf));
+      }
+      return;
+    }
+
+    if (data.type === 'CDML_SVG_EXPORTED') {
+      const pending = this.pendingCdmlSvgRequests.get(data.requestId);
+      if (pending) {
+        this.pendingCdmlSvgRequests.delete(data.requestId);
+        pending.resolve(data.text || '');
+      }
+      return;
+    }
+
+    if (data.type === 'CDML_DXF_EXPORTED') {
+      const pending = this.pendingCdmlDxfRequests.get(data.requestId);
+      if (pending) {
+        this.pendingCdmlDxfRequests.delete(data.requestId);
+        pending.resolve(data.text || '');
+      }
+      return;
+    }
+
+    if (data.type === 'CDML_IMAGE_RENDERED') {
+      const pending = this.pendingCdmlImageRequests.get(data.requestId);
+      if (pending) {
+        this.pendingCdmlImageRequests.delete(data.requestId);
+        pending.resolve(new Uint8Array(data.imageBuf));
       }
       return;
     }
@@ -655,6 +695,87 @@ export class CadWorkerBridge {
       this.worker.postMessage({
         type: 'CDML_EXPORT_STL',
         requestId,
+      });
+    });
+  }
+
+  public extractCDMLPartEdges(edgeMask = 0x0F, viewDir: [number, number, number] = [1, 1, 1]): Promise<Float32Array> {
+    const requestId = this.nextRequestId++;
+    return new Promise((resolve, reject) => {
+      this.pendingCdmlEdgesRequests.set(requestId, { resolve, reject });
+      this.worker.postMessage({
+        type: 'CDML_EXTRACT_PART_EDGES',
+        requestId,
+        edgeMask,
+        viewDir,
+      });
+    });
+  }
+
+  public exportCDMLSvg(
+    viewPreset: 'front' | 'top' | 'right' | 'iso' = 'iso',
+    edgeMask = 0,
+    includeHidden = true
+  ): Promise<string> {
+    const requestId = this.nextRequestId++;
+    return new Promise((resolve, reject) => {
+      this.pendingCdmlSvgRequests.set(requestId, { resolve, reject });
+      this.worker.postMessage({
+        type: 'CDML_EXPORT_SVG',
+        requestId,
+        viewPreset,
+        edgeMask,
+        includeHidden,
+      });
+    });
+  }
+
+  public exportCDMLDxf(
+    viewPreset: 'front' | 'top' | 'right' | 'iso' = 'iso',
+    edgeMask = 0,
+    includeHidden = true
+  ): Promise<string> {
+    const requestId = this.nextRequestId++;
+    return new Promise((resolve, reject) => {
+      this.pendingCdmlDxfRequests.set(requestId, { resolve, reject });
+      this.worker.postMessage({
+        type: 'CDML_EXPORT_DXF',
+        requestId,
+        viewPreset,
+        edgeMask,
+        includeHidden,
+      });
+    });
+  }
+
+  public renderCDMLImage(options?: {
+    viewPreset?: 'front' | 'top' | 'right' | 'iso';
+    width?: number;
+    height?: number;
+    format?: 'ppm' | 'bmp' | 'png';
+    edgeMask?: number;
+    hidden?: boolean;
+    shaded?: boolean;
+    centerlines?: boolean;
+  }): Promise<Uint8Array> {
+    const requestId = this.nextRequestId++;
+    const fmt = options?.format ?? 'png';
+    const formatId = fmt === 'ppm' ? 0 : fmt === 'bmp' ? 1 : 2;
+    const hidden = Boolean(options?.hidden ?? true);
+    const shaded = options?.shaded !== false;
+    const centerlines = options?.centerlines !== false;
+    const flags = (hidden ? 0x01 : 0) | (shaded ? 0x02 : 0) | (centerlines ? 0x04 : 0);
+    return new Promise((resolve, reject) => {
+      this.pendingCdmlImageRequests.set(requestId, { resolve, reject });
+      this.worker.postMessage({
+        type: 'CDML_RENDER_IMAGE',
+        requestId,
+        viewPreset: options?.viewPreset ?? 'iso',
+        width: options?.width ?? 1024,
+        height: options?.height ?? 768,
+        formatId,
+        edgeMask: options?.edgeMask ?? 0,
+        flags,
       });
     });
   }

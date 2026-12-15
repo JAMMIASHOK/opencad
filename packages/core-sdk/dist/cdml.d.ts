@@ -10,6 +10,28 @@ export interface ExportCdmlOptions {
     ascii?: boolean;
     importsMap?: Record<string, string>;
 }
+export type RenderFormat = 'png' | 'ppm' | 'bmp' | 'svg' | 'dxf';
+export type RenderViewPreset = 'front' | 'top' | 'right' | 'iso';
+export interface RenderCdmlOptions {
+    format: RenderFormat;
+    view?: RenderViewPreset;
+    width?: number;
+    height?: number;
+    hidden?: boolean;
+    shaded?: boolean;
+    centerlines?: boolean;
+    edgeMask?: number;
+    importsMap?: Record<string, string>;
+}
+export interface CdmlRenderResult {
+    status: number;
+    diagnostic: string;
+    format: RenderFormat;
+    view: RenderViewPreset;
+    bytes: Uint8Array;
+    vertexCount: number;
+    triangleCount: number;
+}
 export declare class CdmlEvaluationResult {
     readonly status: number;
     readonly diagnostic: string;
@@ -765,6 +787,11 @@ export declare function cdml(units?: string, linearTol?: string, angularTol?: st
  */
 export declare function evalCDML(xmlString: string, importsMap?: Record<string, string>, exportOpts?: ExportCdmlOptions): Promise<CdmlEvaluationResult>;
 export declare function exportCDML(xmlString: string, options: ExportCdmlOptions): Promise<CdmlEvaluationResult>;
+/**
+ * Headlessly evaluate a CDML document and render an orthographic/isometric view via `a3drlib`
+ * purely inside Zig/WASM (PNG, PPM, BMP raster or layered SVG, DXF vector) with zero browser dependency.
+ */
+export declare function renderCDML(xmlString: string, options: RenderCdmlOptions): Promise<CdmlRenderResult>;
 export declare const eval_cdml: typeof evalCDML;
 export {};
 //# sourceMappingURL=cdml.d.ts.map
