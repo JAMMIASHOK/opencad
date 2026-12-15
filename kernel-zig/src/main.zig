@@ -2869,7 +2869,17 @@ fn buildActivePartEdgeMesh(alloc: std.mem.Allocator) !?HlrMod.PartEdgeMesh {
     );
 }
 
-pub export fn hlr_project_active_svg(view_preset: u32, edge_mask: u32, include_hidden: u32) u32 {
+fn viewBasisFromPresetId(view_preset: u32) HlrMod.ViewBasis {
+    const preset: HlrMod.HlrViewPreset = switch (view_preset) {
+        0 => .front,
+        1 => .top,
+        2 => .right,
+        else => .iso,
+    };
+    return HlrMod.ViewBasis.fromPreset(preset);
+}
+
+fn projectActiveHlrBasis(view: HlrMod.ViewBasis, edge_mask: u32, include_hidden: u32, as_dxf: bool) u32 {
     const alloc = memory.persistent_allocator;
     if (wasm_hlr_buf) |old| {
         alloc.free(old);
@@ -2879,44 +2889,41 @@ pub export fn hlr_project_active_svg(view_preset: u32, edge_mask: u32, include_h
         var part_mesh = (buildActivePartEdgeMesh(alloc) catch return 1) orelse return 1;
         defer part_mesh.deinit();
 
-        const preset: HlrMod.HlrViewPreset = switch (view_preset) {
-            0 => .front,
-            1 => .top,
-            2 => .right,
-            else => .iso,
-        };
         const mask: u8 = if (edge_mask == 0) HlrMod.EDGE_ALL_WITH_CENTERLINES else @truncate(edge_mask);
-        break :blk HlrMod.computeHlr(alloc, &part_mesh, HlrMod.ViewBasis.fromPreset(preset), mask, include_hidden != 0) catch return 2;
+        break :blk HlrMod.computeHlr(alloc, &part_mesh, view, mask, include_hidden != 0) catch return 2;
     };
     defer segs.deinit(alloc);
 
-    wasm_hlr_buf = HlrMod.exportSvg(alloc, segs.items, 1.0) catch return 3;
+    wasm_hlr_buf = (if (as_dxf) HlrMod.exportDxf(alloc, segs.items, 1.0) else HlrMod.exportSvg(alloc, segs.items, 1.0)) catch return 3;
     return 0;
 }
 
+pub export fn hlr_project_active_svg(view_preset: u32, edge_mask: u32, include_hidden: u32) u32 {
+    return projectActiveHlrBasis(viewBasisFromPresetId(view_preset), edge_mask, include_hidden, false);
+}
+
 pub export fn hlr_project_active_dxf(view_preset: u32, edge_mask: u32, include_hidden: u32) u32 {
-    const alloc = memory.persistent_allocator;
-    if (wasm_hlr_buf) |old| {
-        alloc.free(old);
-        wasm_hlr_buf = null;
-    }
-    var segs = blk: {
-        var part_mesh = (buildActivePartEdgeMesh(alloc) catch return 1) orelse return 1;
-        defer part_mesh.deinit();
+    return projectActiveHlrBasis(viewBasisFromPresetId(view_preset), edge_mask, include_hidden, true);
+}
 
-        const preset: HlrMod.HlrViewPreset = switch (view_preset) {
-            0 => .front,
-            1 => .top,
-            2 => .right,
-            else => .iso,
-        };
-        const mask: u8 = if (edge_mask == 0) HlrMod.EDGE_ALL_WITH_CENTERLINES else @truncate(edge_mask);
-        break :blk HlrMod.computeHlr(alloc, &part_mesh, HlrMod.ViewBasis.fromPreset(preset), mask, include_hidden != 0) catch return 2;
-    };
-    defer segs.deinit(alloc);
+pub export fn hlr_project_active_custom_svg(
+    dx: f64, dy: f64, dz: f64,
+    ux: f64, uy: f64, uz: f64,
+    edge_mask: u32,
+    include_hidden: u32,
+) u32 {
+    const view = HlrMod.ViewBasis.fromDirAndUp(.{ .x = dx, .y = dy, .z = dz }, .{ .x = ux, .y = uy, .z = uz });
+    return projectActiveHlrBasis(view, edge_mask, include_hidden, false);
+}
 
-    wasm_hlr_buf = HlrMod.exportDxf(alloc, segs.items, 1.0) catch return 3;
-    return 0;
+pub export fn hlr_project_active_custom_dxf(
+    dx: f64, dy: f64, dz: f64,
+    ux: f64, uy: f64, uz: f64,
+    edge_mask: u32,
+    include_hidden: u32,
+) u32 {
+    const view = HlrMod.ViewBasis.fromDirAndUp(.{ .x = dx, .y = dy, .z = dz }, .{ .x = ux, .y = uy, .z = uz });
+    return projectActiveHlrBasis(view, edge_mask, include_hidden, true);
 }
 
 pub export fn get_hlr_ptr() ?[*]const u8 {
@@ -2961,8 +2968,8 @@ pub export fn get_part_edges_len() u32 {
     return @intCast(wasm_part_edges_buf.items.len);
 }
 
-pub export fn hlr_render_active_image(
-    view_preset: u32,
+fn renderActiveHlrBasis(
+    view: HlrMod.ViewBasis,
     width: u32,
     height: u32,
     format_id: u32,
@@ -2977,22 +2984,18 @@ pub export fn hlr_render_active_image(
     var part_mesh = (buildActivePartEdgeMesh(alloc) catch return 1) orelse return 1;
     defer part_mesh.deinit();
 
-    const preset: HlrMod.HlrViewPreset = switch (view_preset) {
-        0 => .front,
-        1 => .top,
-        2 => .right,
-        else => .iso,
-    };
-    const view = HlrMod.ViewBasis.fromPreset(preset);
     const include_hidden = (flags & HlrRaster.FLAG_HIDDEN) != 0;
     const shaded_fill = (flags & HlrRaster.FLAG_SHADED) != 0;
     const with_centerlines = (flags & HlrRaster.FLAG_CENTERLINES) != 0;
 
-    var mask: u8 = if (edge_mask == 0) HlrMod.EDGE_ALL_PART else @truncate(edge_mask);
+    var mask: u8 = @truncate(edge_mask);
     if (with_centerlines) mask |= HlrMod.EDGE_CENTERLINE;
 
-    var segs = HlrMod.computeHlr(alloc, &part_mesh, view, mask, include_hidden) catch return 2;
+    var segs: std.ArrayList(HlrMod.HlrSeg) = .empty;
     defer segs.deinit(alloc);
+    if (mask != 0 or include_hidden) {
+        segs = HlrMod.computeHlr(alloc, &part_mesh, view, mask, include_hidden) catch return 2;
+    }
 
     const fmt: HlrRaster.ImageFormat = switch (format_id) {
         0 => .ppm,
@@ -3001,6 +3004,31 @@ pub export fn hlr_render_active_image(
     };
     wasm_render_buf = HlrRaster.renderToImage(alloc, &part_mesh, view, segs.items, width, height, fmt, shaded_fill) catch return 3;
     return 0;
+}
+
+pub export fn hlr_render_active_image(
+    view_preset: u32,
+    width: u32,
+    height: u32,
+    format_id: u32,
+    edge_mask: u32,
+    flags: u32,
+) u32 {
+    const mask = if (edge_mask == 0) HlrMod.EDGE_ALL_PART else edge_mask;
+    return renderActiveHlrBasis(viewBasisFromPresetId(view_preset), width, height, format_id, mask, flags);
+}
+
+pub export fn hlr_render_active_custom_image(
+    dx: f64, dy: f64, dz: f64,
+    ux: f64, uy: f64, uz: f64,
+    width: u32,
+    height: u32,
+    format_id: u32,
+    edge_mask: u32,
+    flags: u32,
+) u32 {
+    const view = HlrMod.ViewBasis.fromDirAndUp(.{ .x = dx, .y = dy, .z = dz }, .{ .x = ux, .y = uy, .z = uz });
+    return renderActiveHlrBasis(view, width, height, format_id, edge_mask, flags);
 }
 
 pub export fn get_render_ptr() ?[*]const u8 {

@@ -2716,6 +2716,18 @@ typedef struct cad_field_slot_header_s {
 
 uint32_t hlr_project_active_svg(uint32_t view_preset, uint32_t edge_mask, uint32_t include_hidden);
 uint32_t hlr_project_active_dxf(uint32_t view_preset, uint32_t edge_mask, uint32_t include_hidden);
+uint32_t hlr_project_active_custom_svg(
+    double dx, double dy, double dz,
+    double ux, double uy, double uz,
+    uint32_t edge_mask,
+    uint32_t include_hidden
+);
+uint32_t hlr_project_active_custom_dxf(
+    double dx, double dy, double dz,
+    double ux, double uy, double uz,
+    uint32_t edge_mask,
+    uint32_t include_hidden
+);
 const uint8_t* get_hlr_ptr(void);
 size_t get_hlr_len(void);
 
@@ -2725,6 +2737,15 @@ uint32_t get_part_edges_len(void);
 
 uint32_t hlr_render_active_image(
     uint32_t view_preset,
+    uint32_t width,
+    uint32_t height,
+    uint32_t format_id,
+    uint32_t edge_mask,
+    uint32_t flags
+);
+uint32_t hlr_render_active_custom_image(
+    double dx, double dy, double dz,
+    double ux, double uy, double uz,
     uint32_t width,
     uint32_t height,
     uint32_t format_id,

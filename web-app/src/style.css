@@ -974,7 +974,7 @@ body.hide-code-toggle #viewport-container {
   font-variant-numeric: tabular-nums;
   font-size: 11px;
   color: var(--ink);
-  z-index: 1000;
+  z-index: var(--z-inspector);
   box-sizing: border-box;
   user-select: none;
 
@@ -1300,4 +1300,301 @@ body.hide-code-toggle #viewport-container {
   background: var(--accent-subtle) !important;
   color: var(--accent) !important;
   border-color: var(--accent) !important;
+}
+
+/* ========================================================================== */
+/* Section & 2D SDF Contour Inspector (Globally Themed, Docked Next to Rail)  */
+/* ========================================================================== */
+.section-inspector-panel {
+  display: none;
+  position: absolute;
+  left: 80px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 268px;
+  max-height: calc(100% - 36px);
+  overflow-y: auto;
+  z-index: var(--z-inspector);
+  background: var(--surface-overlay);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: var(--shadow-modal);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  padding: 12px;
+  user-select: none;
+}
+
+.section-inspector-panel.open {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.section-panel-header,
+.capture-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.section-panel-title,
+.capture-modal-title {
+  font-weight: 600;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.panel-close-btn {
+  background: transparent;
+  border: none;
+  color: var(--ink-3);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: var(--radius-sm);
+  transition: color var(--duration-fast) var(--ease-standard), background var(--duration-fast) var(--ease-standard);
+}
+
+.panel-close-btn:hover {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+
+.section-chip-group,
+.capture-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.studio-chip {
+  flex: 1 1 auto;
+  min-width: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all var(--duration-fast) var(--ease-standard);
+}
+
+.studio-chip:hover {
+  color: var(--ink);
+  background: var(--surface-hover);
+  border-color: var(--line-muted);
+}
+
+.studio-chip.active {
+  background: var(--accent-subtle);
+  color: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.section-chip-hint {
+  font-size: 9.5px;
+  color: var(--ink-3);
+}
+
+.section-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--ink-2);
+}
+
+.studio-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  color: var(--ink-2);
+  font-size: 10.5px;
+}
+
+.studio-checkbox-label input[type="checkbox"] {
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.section-canvas-frame {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--paper);
+}
+
+.section-sdf-canvas {
+  display: block;
+  width: 100%;
+  height: 224px;
+  cursor: crosshair;
+}
+
+.section-sdf-readout {
+  min-height: 15px;
+  font-size: 10px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.section-download-row,
+.capture-action-row {
+  display: flex;
+  gap: 6px;
+}
+
+/* ========================================================================== */
+/* Unified Capture & Technical Export Modal (PNG / SVG / DXF)                 */
+/* ========================================================================== */
+.capture-modal-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal-backdrop);
+  background: rgba(var(--ink-rgb), 0.36);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.capture-modal-backdrop.open {
+  display: flex;
+}
+
+.capture-modal {
+  width: min(740px, 100%);
+  max-height: min(90dvh, 720px);
+  overflow-y: auto;
+  z-index: var(--z-modal);
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.capture-body-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(220px, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+.capture-preview-stage {
+  min-height: 290px;
+  max-height: 410px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  overflow: hidden;
+  padding: 10px;
+}
+
+.capture-preview-stage img,
+.capture-preview-stage svg {
+  max-width: 100%;
+  max-height: 380px;
+  width: auto;
+  height: auto;
+  display: block;
+}
+
+.capture-preview-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-overlay);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: 9.5px;
+  letter-spacing: 0.03em;
+}
+
+.capture-controls-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.capture-field-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-3);
+  margin-bottom: 4px;
+}
+
+.capture-checks-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 10px;
+}
+
+.capture-primary-btn {
+  background: var(--accent) !important;
+  color: var(--accent-ink) !important;
+}
+
+.capture-primary-btn:hover {
+  background: var(--accent-deep) !important;
+  color: var(--accent-ink) !important;
+}
+
+@media (max-width: 767px) {
+  .section-inspector-panel {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    top: auto;
+    transform: none;
+    width: auto;
+    max-height: 58dvh;
+  }
+
+  .capture-body-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .capture-preview-stage {
+    min-height: 210px;
+  }
 }

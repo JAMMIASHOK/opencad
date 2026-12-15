@@ -507,4 +507,45 @@ test.describe('OpenCAD Responsive Flex Studio & Minimal Embed Viewer E2E', () =>
     await expect(page.locator('.lil-gui').first()).toBeVisible();
   });
 
+  test('Studio Capture Modal & Section Inspector Chips: centralized exports, Z-up preview, and click-twice normal flip', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/');
+    await expect(page.locator('#cad-canvas')).toBeVisible();
+    await page.waitForFunction(() => {
+      const viewer = (window as any).__cadViewer;
+      return viewer?.meshManager?.getTriangleCount() > 0;
+    }, { timeout: 20000 });
+
+    // 1. Standalone Part Edges toggle button and extra exports in Model Parameters are removed
+    await expect(page.locator('#btn-toggle-edges')).toHaveCount(0);
+    await expect(page.locator('[data-testid="lil-folder-edges"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="lil-action-svg"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="lil-action-dxf"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="lil-action-png"]')).toHaveCount(0);
+
+    // 2. Capture button opens Capture Modal with Z-up camera chips and live SVG/PNG preview
+    await page.locator('#btn-screenshot').click();
+    const captureModal = page.locator('#capture-modal');
+    await expect(captureModal).toBeVisible();
+    await page.locator('[data-fmt="svg"]').click();
+    await expect(page.locator('#cap-preview-stage svg')).toBeVisible({ timeout: 10000 });
+    await page.locator('#cap-close-btn').click();
+    await expect(captureModal).toBeHidden();
+
+    // 3. Section button opens themed chip-based Section Inspector; second click on active chip flips normal
+    await page.locator('#btn-toggle-section').click();
+    const secPanel = page.locator('#section-inspector-panel');
+    await expect(secPanel).toBeVisible();
+    const xyChip = page.locator('[data-sec-chip="__XY"]');
+    await expect(xyChip).toHaveClass(/active/);
+    await expect(xyChip).toContainText('+Z');
+    await xyChip.click();
+    await expect(xyChip).toContainText('−Z');
+    await page.locator('[data-sec-chip="__XZ"]').click();
+    await expect(page.locator('[data-sec-chip="__XZ"]')).toHaveClass(/active/);
+    await expect(page.locator('[data-sec-chip="__XZ"]')).toContainText('+Y');
+    await page.locator('#sec-close-btn').click();
+    await expect(secPanel).toBeHidden();
+  });
+
 });

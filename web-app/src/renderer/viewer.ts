@@ -258,9 +258,9 @@ export class CadViewer {
 
     const quadGeo = new THREE.PlaneGeometry(1, 1);
     const quadMat = new THREE.MeshBasicMaterial({
-      color: 0x0ea5e9,
+      color: 0x0c71e4,
       transparent: true,
-      opacity: 0.14,
+      opacity: 0.11,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -276,12 +276,12 @@ export class CadViewer {
     ]);
     const borderGeo = new THREE.BufferGeometry();
     borderGeo.setAttribute('position', new THREE.BufferAttribute(borderPts, 3));
-    const borderMat = new THREE.LineBasicMaterial({ color: 0x0284c7, transparent: true, opacity: 0.9 });
+    const borderMat = new THREE.LineBasicMaterial({ color: 0x0c71e4, transparent: true, opacity: 0.88 });
     const border = new THREE.LineSegments(borderGeo, borderMat);
     border.raycast = () => {};
     g.add(border);
 
-    const arrow = new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, 0), 0.35, 0x0284c7, 0.1, 0.06);
+    const arrow = new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, 0), 0.35, 0x0c71e4, 0.1, 0.06);
     g.add(arrow);
 
     g.visible = false;
@@ -338,6 +338,19 @@ export class CadViewer {
     const n = this.clippingPlane.normal.clone().negate();
     const origin = n.clone().multiplyScalar(constant);
     this.setSectionPlane(this.isSectionPlaneEnabled, origin, n, this.isSectionPlaneEnabled);
+  }
+
+  public getCameraBasis(): { dir: [number, number, number]; up: [number, number, number] } {
+    const dir = this.camera.position.clone().sub(this.controls.target);
+    if (dir.lengthSq() < 1e-9) {
+      dir.set(1, 1, 1);
+    }
+    dir.normalize();
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+    return {
+      dir: [dir.x, dir.y, dir.z],
+      up: [up.x, up.y, up.z],
+    };
   }
 
   public setExplodeFactor(factor: number): void {

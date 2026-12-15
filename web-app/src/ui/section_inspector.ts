@@ -5,6 +5,7 @@ import { CadWorkerBridge } from '../worker/worker_bridge';
 export interface SectionViewPreset {
   id: string;
   label: string;
+  axisTag: string;
   origin: [number, number, number];
   normal: [number, number, number];
   hatchSpacing: number;
@@ -20,7 +21,7 @@ export class SectionInspector {
   private onToggleStateChange?: (open: boolean) => void;
 
   private rootEl: HTMLDivElement;
-  private presetSelect: HTMLSelectElement;
+  private chipGroupEl: HTMLDivElement;
   private clipCheckbox: HTMLInputElement;
   private offsetSlider: HTMLInputElement;
   private offsetLabel: HTMLSpanElement;
@@ -29,6 +30,7 @@ export class SectionInspector {
 
   private isOpen = false;
   private normalSign = 1;
+  private activePresetId = '__XY';
   private baseNormal = new THREE.Vector3(0, 0, 1);
   private activeNormal = new THREE.Vector3(0, 0, 1);
   private activeOrigin = new THREE.Vector3(0, 0, 0);
@@ -59,59 +61,39 @@ export class SectionInspector {
 
     this.rootEl = document.createElement('div');
     this.rootEl.id = 'section-inspector-panel';
+    this.rootEl.className = 'section-inspector-panel';
     this.rootEl.setAttribute('data-testid', 'section-inspector-panel');
-    this.rootEl.style.cssText = [
-      'display: none',
-      'position: absolute',
-      'left: 12px',
-      'bottom: 48px',
-      'width: 268px',
-      'z-index: 40',
-      'background: var(--bg-panel, rgba(255, 255, 255, 0.94))',
-      'color: var(--text-primary, #18181b)',
-      'border: 1px solid var(--border-color, #d4d4d8)',
-      'border-radius: 6px',
-      'box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14)',
-      'backdrop-filter: blur(8px)',
-      'font-family: "IBM Plex Mono", monospace',
-      'font-size: 11px',
-      'padding: 10px',
-      'box-sizing: border-box',
-      'user-select: none',
-    ].join(';');
 
     this.rootEl.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid var(--border-color,#e4e4e7);">
-        <span style="font-weight:700;letter-spacing:0.04em;">SECTION &amp; 2D SDF</span>
-        <button id="sec-close-btn" type="button" style="background:none;border:none;color:inherit;cursor:pointer;font-size:13px;padding:0 4px;">&#x2715;</button>
+      <div class="section-panel-header">
+        <span class="section-panel-title">Section &amp; 2D SDF</span>
+        <button id="sec-close-btn" class="panel-close-btn" type="button" aria-label="Close Section Inspector">&#x2715;</button>
       </div>
-      <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px;">
-        <select id="sec-preset-select" style="flex:1;font-family:inherit;font-size:11px;padding:3px 4px;border:1px solid var(--border-color,#d4d4d8);border-radius:4px;background:var(--bg-editor,#fff);color:inherit;"></select>
-        <button id="sec-flip-btn" type="button" title="Flip Cutting Normal" style="font-family:inherit;font-size:11px;padding:3px 6px;border:1px solid var(--border-color,#d4d4d8);border-radius:4px;background:transparent;color:inherit;cursor:pointer;">Flip</button>
-      </div>
-      <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px;">
-        <label style="display:flex;align-items:center;gap:4px;cursor:pointer;">
+      <div id="sec-chip-group" class="section-chip-group" role="radiogroup" aria-label="Section Plane"></div>
+      <div class="section-chip-hint">Click active plane chip again to flip cut normal</div>
+      <div class="section-controls-row">
+        <label class="studio-checkbox-label">
           <input id="sec-clip-toggle" type="checkbox" checked />
           <span>3D Clip</span>
         </label>
-        <span style="margin-left:auto;color:var(--text-muted,#52525b);">Offset: <strong id="sec-offset-val">0.0 mm</strong></span>
+        <span>Offset: <strong id="sec-offset-val">0.0 mm</strong></span>
       </div>
-      <input id="sec-offset-slider" type="range" min="-50" max="50" step="0.1" value="0" style="width:100%;margin-bottom:8px;cursor:ew-resize;" />
-      <div style="position:relative;border:1px solid var(--border-color,#d4d4d8);border-radius:4px;overflow:hidden;background:#09090b;">
-        <canvas id="sec-sdf-canvas" width="246" height="246" style="display:block;width:246px;height:246px;cursor:crosshair;"></canvas>
+      <input id="sec-offset-slider" class="lil-slider" type="range" min="-50" max="50" step="0.1" value="0" />
+      <div class="section-canvas-frame">
+        <canvas id="sec-sdf-canvas" class="section-sdf-canvas" width="244" height="224"></canvas>
       </div>
-      <div id="sec-sdf-readout" style="margin-top:5px;min-height:15px;color:var(--text-muted,#52525b);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-        F(x,y,z): hover slice for value
+      <div id="sec-sdf-readout" class="section-sdf-readout">
+        F(x,y,z): hover slice for signed field
       </div>
-      <div style="display:flex;gap:6px;margin-top:8px;">
-        <button id="sec-dl-svg" type="button" style="flex:1;font-family:inherit;font-size:11px;font-weight:600;padding:4px 6px;border:1px solid var(--border-color,#d4d4d8);border-radius:4px;background:transparent;color:inherit;cursor:pointer;">Section SVG</button>
-        <button id="sec-dl-dxf" type="button" style="flex:1;font-family:inherit;font-size:11px;font-weight:600;padding:4px 6px;border:1px solid var(--border-color,#d4d4d8);border-radius:4px;background:transparent;color:inherit;cursor:pointer;">Section DXF</button>
+      <div class="section-download-row">
+        <button id="sec-dl-svg" class="lil-action-btn" type="button">Section SVG</button>
+        <button id="sec-dl-dxf" class="lil-action-btn" type="button">Section DXF</button>
       </div>
     `;
 
     this.container.appendChild(this.rootEl);
 
-    this.presetSelect = this.rootEl.querySelector('#sec-preset-select') as HTMLSelectElement;
+    this.chipGroupEl = this.rootEl.querySelector('#sec-chip-group') as HTMLDivElement;
     this.clipCheckbox = this.rootEl.querySelector('#sec-clip-toggle') as HTMLInputElement;
     this.offsetSlider = this.rootEl.querySelector('#sec-offset-slider') as HTMLInputElement;
     this.offsetLabel = this.rootEl.querySelector('#sec-offset-val') as HTMLSpanElement;
@@ -119,13 +101,7 @@ export class SectionInspector {
     this.readoutEl = this.rootEl.querySelector('#sec-sdf-readout') as HTMLDivElement;
 
     this.rootEl.querySelector('#sec-close-btn')?.addEventListener('click', () => this.setOpen(false));
-    this.rootEl.querySelector('#sec-flip-btn')?.addEventListener('click', () => {
-      this.normalSign *= -1;
-      this.activeNormal.copy(this.baseNormal).multiplyScalar(this.normalSign);
-      this.applyClipAndScheduleSlice(96);
-    });
     this.clipCheckbox.addEventListener('change', () => this.applyClipAndScheduleSlice(96));
-    this.presetSelect.addEventListener('change', () => this.selectPresetById(this.presetSelect.value));
 
     this.offsetSlider.addEventListener('input', () => {
       const off = Number(this.offsetSlider.value);
@@ -142,7 +118,7 @@ export class SectionInspector {
 
     this.canvas.addEventListener('mousemove', (e) => this.handleCanvasHover(e));
     this.canvas.addEventListener('mouseleave', () => {
-      this.readoutEl.textContent = 'F(x,y,z): hover slice for value';
+      this.readoutEl.textContent = 'F(x,y,z): hover slice for signed field';
     });
 
     this.setSectionPresets([]);
@@ -154,7 +130,7 @@ export class SectionInspector {
 
   public setOpen(open: boolean): void {
     this.isOpen = open;
-    this.rootEl.style.display = open ? 'block' : 'none';
+    this.rootEl.classList.toggle('open', open);
     if (open) {
       this.recomputeBoundsForActivePlane();
       this.applyClipAndScheduleSlice(96);
@@ -162,6 +138,12 @@ export class SectionInspector {
       this.viewer.setSectionPlane(false, this.activeOrigin, this.activeNormal, false);
     }
     this.onToggleStateChange?.(open);
+  }
+
+  public refreshTheme(): void {
+    if (this.lastGrid && this.isOpen) {
+      this.drawContourGrid(this.lastGrid);
+    }
   }
 
   public setSectionPresets(
@@ -175,13 +157,14 @@ export class SectionInspector {
     }>
   ): void {
     const builtins: SectionViewPreset[] = [
-      { id: '__XY', label: 'XY Plane (Z cut)', origin: [0, 0, 0], normal: [0, 0, 1], hatchSpacing: 2.0, hatchAngle: 45, includeBackground: true },
-      { id: '__XZ', label: 'XZ Plane (Y cut)', origin: [0, 0, 0], normal: [0, 1, 0], hatchSpacing: 2.0, hatchAngle: 45, includeBackground: true },
-      { id: '__YZ', label: 'YZ Plane (X cut)', origin: [0, 0, 0], normal: [1, 0, 0], hatchSpacing: 2.0, hatchAngle: 45, includeBackground: true },
+      { id: '__XY', label: 'XY', axisTag: 'Z', origin: [0, 0, 0], normal: [0, 0, 1], hatchSpacing: 2.0, hatchAngle: 45, includeBackground: true },
+      { id: '__XZ', label: 'XZ', axisTag: 'Y', origin: [0, 0, 0], normal: [0, 1, 0], hatchSpacing: 2.0, hatchAngle: 45, includeBackground: true },
+      { id: '__YZ', label: 'YZ', axisTag: 'X', origin: [0, 0, 0], normal: [1, 0, 0], hatchSpacing: 2.0, hatchAngle: 45, includeBackground: true },
     ];
     const custom: SectionViewPreset[] = cdmlViews.map((v) => ({
       id: v.id,
-      label: `<section-view> ${v.id}`,
+      label: v.id,
+      axisTag: 'N',
       origin: v.origin,
       normal: v.normal,
       hatchSpacing: v.hatch_spacing,
@@ -190,22 +173,11 @@ export class SectionInspector {
     }));
 
     this.presets = [...custom, ...builtins];
-    const prevId = this.presetSelect.value;
-    this.presetSelect.innerHTML = '';
-    for (const p of this.presets) {
-      const opt = document.createElement('option');
-      opt.value = p.id;
-      opt.textContent = p.label;
-      this.presetSelect.appendChild(opt);
+    if (!this.presets.some((p) => p.id === this.activePresetId)) {
+      this.activePresetId = custom.length > 0 ? custom[0].id : '__XY';
     }
-    if (prevId && this.presets.some((p) => p.id === prevId)) {
-      this.presetSelect.value = prevId;
-    } else if (custom.length > 0) {
-      this.presetSelect.value = custom[0].id;
-    } else {
-      this.presetSelect.value = '__XY';
-    }
-    this.selectPresetById(this.presetSelect.value);
+    this.renderChips();
+    this.selectPresetById(this.activePresetId, false);
   }
 
   public refreshForUpdatedModel(): void {
@@ -214,9 +186,40 @@ export class SectionInspector {
     this.applyClipAndScheduleSlice(96);
   }
 
-  private selectPresetById(id: string): void {
+  private handleChipClick(id: string): void {
+    if (this.activePresetId === id) {
+      // Click twice on active chip -> flip cutting normal
+      this.normalSign *= -1;
+      this.activeNormal.copy(this.baseNormal).multiplyScalar(this.normalSign);
+      this.renderChips();
+      this.applyClipAndScheduleSlice(96);
+      return;
+    }
+    this.selectPresetById(id, true);
+  }
+
+  private renderChips(): void {
+    this.chipGroupEl.innerHTML = '';
+    for (const p of this.presets) {
+      const isActive = p.id === this.activePresetId;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = isActive ? 'studio-chip active' : 'studio-chip';
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
+      btn.setAttribute('data-sec-chip', p.id);
+      const signStr = isActive ? ` ${this.normalSign >= 0 ? '+' : '−'}${p.axisTag}` : '';
+      btn.textContent = `${p.label}${signStr}`;
+      btn.title = isActive ? `Click again to flip ${p.label} normal` : `Select ${p.label} section plane`;
+      btn.addEventListener('click', () => this.handleChipClick(p.id));
+      this.chipGroupEl.appendChild(btn);
+    }
+  }
+
+  private selectPresetById(id: string, triggerSlice: boolean): void {
     const preset = this.presets.find((p) => p.id === id) ?? this.presets[0];
     if (!preset) return;
+    this.activePresetId = preset.id;
     this.normalSign = 1;
     this.baseNormal.set(preset.normal[0], preset.normal[1], preset.normal[2]).normalize();
     this.activeNormal.copy(this.baseNormal);
@@ -224,8 +227,9 @@ export class SectionInspector {
     this.hatchSpacing = preset.hatchSpacing;
     this.hatchAngle = preset.hatchAngle;
     this.includeBg = preset.includeBackground;
+    this.renderChips();
     this.recomputeBoundsForActivePlane();
-    if (this.isOpen) {
+    if (triggerSlice && this.isOpen) {
       this.applyClipAndScheduleSlice(96);
     }
   }
@@ -265,7 +269,6 @@ export class SectionInspector {
       this.halfU = maxSpan;
       this.halfV = maxSpan;
 
-      // Default offset to midpoint if outside range (e.g. brand-new axis cut)
       const currentOff = this.activeOrigin.dot(this.baseNormal);
       if (currentOff < this.minOffset || currentOff > this.maxOffset) {
         const mid = 0.5 * (mn + mx);
@@ -305,6 +308,29 @@ export class SectionInspector {
     this.drawContourGrid(grid);
   }
 
+  private parseCssRgb(val: string, fallback: [number, number, number]): [number, number, number] {
+    const clean = val.trim();
+    if (clean.startsWith('#') && (clean.length === 7 || clean.length === 4)) {
+      if (clean.length === 4) {
+        return [
+          parseInt(clean[1] + clean[1], 16),
+          parseInt(clean[2] + clean[2], 16),
+          parseInt(clean[3] + clean[3], 16),
+        ];
+      }
+      return [
+        parseInt(clean.slice(1, 3), 16),
+        parseInt(clean.slice(3, 5), 16),
+        parseInt(clean.slice(5, 7), 16),
+      ];
+    }
+    const parts = clean.match(/\d+/g);
+    if (parts && parts.length >= 3) {
+      return [Number(parts[0]), Number(parts[1]), Number(parts[2])];
+    }
+    return fallback;
+  }
+
   private drawContourGrid(grid: Float32Array): void {
     const res = Math.round(grid[0]);
     const maxAbs = Math.max(1e-4, grid[3]);
@@ -313,26 +339,41 @@ export class SectionInspector {
     const ctx = this.canvas.getContext('2d');
     if (!ctx || res < 4) return;
 
-    // 1. Render signed field heatmap into offscreen res x res ImageData, then blit crisp
+    const cs = getComputedStyle(document.documentElement);
+    const paperRgb = this.parseCssRgb(cs.getPropertyValue('--paper'), [255, 255, 255]);
+    const surfaceRgb = this.parseCssRgb(cs.getPropertyValue('--surface-2'), [239, 239, 241]);
+    const accentRgb = this.parseCssRgb(cs.getPropertyValue('--accent'), [12, 113, 228]);
+    const accentDeepRgb = this.parseCssRgb(cs.getPropertyValue('--accent-deep'), [10, 80, 168]);
+    const inkColor = cs.getPropertyValue('--ink').trim() || '#18181b';
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+
+    const lerp = (a: [number, number, number], b: [number, number, number], t: number) => [
+      Math.round(a[0] + (b[0] - a[0]) * t),
+      Math.round(a[1] + (b[1] - a[1]) * t),
+      Math.round(a[2] + (b[2] - a[2]) * t),
+    ];
+
     const img = ctx.createImageData(res, res);
     for (let iy = 0; iy < res; iy++) {
-      const dstY = res - 1 - iy; // +V points UP on canvas
+      const dstY = res - 1 - iy;
       for (let ix = 0; ix < res; ix++) {
         const val = grid[4 + iy * res + ix];
         const off = (dstY * res + ix) * 4;
         if (val <= 0) {
-          // Inside solid: rich teal -> cyan band near boundary
-          const t = Math.min(1, Math.abs(val) / (maxAbs * 0.45 + 1e-6));
-          img.data[off + 0] = Math.round(24 - 10 * t);
-          img.data[off + 1] = Math.round(145 - 65 * t);
-          img.data[off + 2] = Math.round(180 - 40 * t);
+          // Inside solid: cobalt azure tint from --accent to --accent-deep
+          const t = Math.min(1, Math.abs(val) / (maxAbs * 0.5 + 1e-6));
+          const c = lerp(accentRgb, accentDeepRgb, t);
+          img.data[off + 0] = c[0];
+          img.data[off + 1] = c[1];
+          img.data[off + 2] = c[2];
           img.data[off + 3] = 255;
         } else {
-          // Exterior: slate-cream fading warm amber near surface
+          // Exterior field: theme-aligned --surface-2 fading into --paper
           const t = Math.min(1, val / (maxAbs * 0.65 + 1e-6));
-          img.data[off + 0] = Math.round(248 - 18 * t);
-          img.data[off + 1] = Math.round(235 - 55 * t);
-          img.data[off + 2] = Math.round(210 - 95 * t);
+          const c = lerp(surfaceRgb, paperRgb, t);
+          img.data[off + 0] = c[0];
+          img.data[off + 1] = c[1];
+          img.data[off + 2] = c[2];
           img.data[off + 3] = 255;
         }
       }
@@ -348,14 +389,13 @@ export class SectionInspector {
       ctx.drawImage(offscreen, 0, 0, w, h);
     }
 
-    // 2. Marching-squares iso-contour rings & bold F=0 boundary
     const stepLevel = Math.max(0.5, maxAbs * 0.16);
     const levels: Array<{ iso: number; color: string; lineWidth: number }> = [
-      { iso: -stepLevel * 2, color: 'rgba(255,255,255,0.22)', lineWidth: 0.7 },
-      { iso: -stepLevel, color: 'rgba(255,255,255,0.32)', lineWidth: 0.8 },
-      { iso: stepLevel, color: 'rgba(9,9,11,0.24)', lineWidth: 0.8 },
-      { iso: stepLevel * 2, color: 'rgba(9,9,11,0.18)', lineWidth: 0.7 },
-      { iso: 0.0, color: '#09090b', lineWidth: 2.0 },
+      { iso: -stepLevel * 2, color: 'rgba(255,255,255,0.28)', lineWidth: 0.7 },
+      { iso: -stepLevel, color: 'rgba(255,255,255,0.42)', lineWidth: 0.8 },
+      { iso: stepLevel, color: isDark ? 'rgba(244,244,246,0.20)' : 'rgba(24,24,27,0.18)', lineWidth: 0.8 },
+      { iso: stepLevel * 2, color: isDark ? 'rgba(244,244,246,0.12)' : 'rgba(24,24,27,0.12)', lineWidth: 0.7 },
+      { iso: 0.0, color: inkColor, lineWidth: 2.0 },
     ];
 
     const sx = w / (res - 1);

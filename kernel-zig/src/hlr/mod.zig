@@ -79,19 +79,32 @@ pub const ViewBasis = struct {
 
     pub fn fromDir(dir_in: Vec3) ViewBasis {
         const d = dir_in.normalize();
-        var world_up = Vec3{ .x = 0, .y = 1, .z = 0 };
+        // OpenCAD & Three.js Studio operate in canonical Z-up world coordinates
+        var world_up = Vec3{ .x = 0, .y = 0, .z = 1 };
         if (@abs(d.dot(world_up)) > 0.999) {
-            world_up = .{ .x = 0, .y = 0, .z = 1 };
+            world_up = .{ .x = 0, .y = 1, .z = 0 };
         }
         const r = world_up.cross(d).normalize();
         const u = d.cross(r).normalize();
         return .{ .right = r, .up = u, .dir = d };
     }
 
+    pub fn fromDirAndUp(dir_in: Vec3, up_in: Vec3) ViewBasis {
+        const d = dir_in.normalize();
+        const u_ref = up_in.normalize();
+        const r_raw = u_ref.cross(d);
+        if (@sqrt(r_raw.dot(r_raw)) <= 1e-6) {
+            return fromDir(d);
+        }
+        const r = r_raw.normalize();
+        const u = d.cross(r).normalize();
+        return .{ .right = r, .up = u, .dir = d };
+    }
+
     pub fn fromPreset(preset: HlrViewPreset) ViewBasis {
         return switch (preset) {
-            .front => fromDir(.{ .x = 0, .y = 0, .z = 1 }),
-            .top => fromDir(.{ .x = 0, .y = 1, .z = 0 }),
+            .front => fromDir(.{ .x = 0, .y = -1, .z = 0 }),
+            .top => fromDir(.{ .x = 0, .y = 0, .z = 1 }),
             .right => fromDir(.{ .x = 1, .y = 0, .z = 0 }),
             .iso => fromDir(.{ .x = 1, .y = 1, .z = 1 }),
         };
@@ -1105,4 +1118,25 @@ test "a3drlib Zig port: cube HLR suppresses 6 diagonals and separates visible vs
     defer alloc.free(dxf);
     try std.testing.expect(std.mem.indexOf(u8, dxf, "VISIBLE") != null);
     try std.testing.expect(std.mem.indexOf(u8, dxf, "HIDDEN") != null);
+}
+
+test "a3drlib Zig port: Z-up ViewBasis presets and custom camera match Three.js Studio" {
+    const front = ViewBasis.fromPreset(.front);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), front.right.x, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), front.up.z, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, -1.0), front.dir.y, 1e-9);
+
+    const top = ViewBasis.fromPreset(.top);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), top.right.x, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), top.up.y, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), top.dir.z, 1e-9);
+
+    const right = ViewBasis.fromPreset(.right);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), right.right.y, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), right.up.z, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), right.dir.x, 1e-9);
+
+    const custom = ViewBasis.fromDirAndUp(.{ .x = 0, .y = -1, .z = 0 }, .{ .x = 0, .y = 0, .z = 1 });
+    try std.testing.expectApproxEqAbs(front.right.x, custom.right.x, 1e-9);
+    try std.testing.expectApproxEqAbs(front.up.z, custom.up.z, 1e-9);
 }

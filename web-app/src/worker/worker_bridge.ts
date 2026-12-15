@@ -745,7 +745,8 @@ export class CadWorkerBridge {
   public exportCDMLSvg(
     viewPreset: 'front' | 'top' | 'right' | 'iso' = 'iso',
     edgeMask = 0,
-    includeHidden = true
+    includeHidden = true,
+    cameraBasis?: { dir: [number, number, number]; up: [number, number, number] }
   ): Promise<string> {
     const requestId = this.nextRequestId++;
     return new Promise((resolve, reject) => {
@@ -756,6 +757,8 @@ export class CadWorkerBridge {
         viewPreset,
         edgeMask,
         includeHidden,
+        cameraDir: cameraBasis?.dir,
+        cameraUp: cameraBasis?.up,
       });
     });
   }
@@ -763,7 +766,8 @@ export class CadWorkerBridge {
   public exportCDMLDxf(
     viewPreset: 'front' | 'top' | 'right' | 'iso' = 'iso',
     edgeMask = 0,
-    includeHidden = true
+    includeHidden = true,
+    cameraBasis?: { dir: [number, number, number]; up: [number, number, number] }
   ): Promise<string> {
     const requestId = this.nextRequestId++;
     return new Promise((resolve, reject) => {
@@ -774,12 +778,15 @@ export class CadWorkerBridge {
         viewPreset,
         edgeMask,
         includeHidden,
+        cameraDir: cameraBasis?.dir,
+        cameraUp: cameraBasis?.up,
       });
     });
   }
 
   public renderCDMLImage(options?: {
     viewPreset?: 'front' | 'top' | 'right' | 'iso';
+    cameraBasis?: { dir: [number, number, number]; up: [number, number, number] };
     width?: number;
     height?: number;
     format?: 'ppm' | 'bmp' | 'png';
@@ -801,6 +808,8 @@ export class CadWorkerBridge {
         type: 'CDML_RENDER_IMAGE',
         requestId,
         viewPreset: options?.viewPreset ?? 'iso',
+        cameraDir: options?.cameraBasis?.dir,
+        cameraUp: options?.cameraBasis?.up,
         width: options?.width ?? 1024,
         height: options?.height ?? 768,
         formatId,

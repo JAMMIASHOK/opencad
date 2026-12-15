@@ -19,12 +19,6 @@ export interface LilParamDef {
   isPublic?: boolean;
 }
 
-export interface EdgeOverlayOptions {
-  partEdges: boolean;
-  silhouettes: boolean;
-  creases: boolean;
-}
-
 export interface LilControllerConfig {
   gui?: boolean;
   title?: string;
@@ -38,9 +32,7 @@ export interface LilControllerConfig {
   params?: Record<string, number | boolean | string | LilParamDef>;
   telemetry?: Record<string, string | number>;
   probeValues?: Record<string, number | string>;
-  edgeOverlay?: EdgeOverlayOptions;
   onParamChange?: (name: string, value: any) => void;
-  onEdgeOverlayChange?: (opts: EdgeOverlayOptions) => void;
   onLensToggle?: (lensId: string, active: boolean) => void;
   onAction?: (actionId: string) => void;
 }
@@ -185,21 +177,6 @@ export class LilController {
         const tCtrl = telFolder.add(this.config.telemetry, tk).listen().disable();
         tCtrl.name(tk);
       }
-    }
-
-    // 3B. Topological Part-Edge Display Folder (when enabled in full Studio mode)
-    if (this.config.edgeOverlay) {
-      const edgeFolder = this.gui.addFolder('Part Edges');
-      edgeFolder.close();
-      edgeFolder.domElement.setAttribute('data-testid', 'lil-folder-edges');
-      const state: EdgeOverlayOptions = { ...this.config.edgeOverlay };
-      const emitEdge = () => {
-        this.config.edgeOverlay = { ...state };
-        this.config.onEdgeOverlayChange?.({ ...state });
-      };
-      edgeFolder.add(state, 'partEdges').name('Show Part Edges').onChange(emitEdge);
-      edgeFolder.add(state, 'creases').name('Crease & B-Rep').onChange(emitEdge);
-      edgeFolder.add(state, 'silhouettes').name('Silhouettes').onChange(emitEdge);
     }
 
     // 4. Actions & Exports Folder

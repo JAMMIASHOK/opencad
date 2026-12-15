@@ -1064,9 +1064,22 @@ self.onmessage = async (e: MessageEvent) => {
     const preset = typeof data.viewPreset === 'number' ? data.viewPreset : (presetMap[String(data.viewPreset || 'iso')] ?? 3);
     const mask = (data.edgeMask ?? 0) >>> 0;
     const hidden = data.includeHidden ? 1 : 0;
-    const st = isSvg
-      ? Number((wasmExports as any).hlr_project_active_svg?.(preset, mask, hidden) ?? 1)
-      : Number((wasmExports as any).hlr_project_active_dxf?.(preset, mask, hidden) ?? 1);
+    const hasCustom = Array.isArray(data.cameraDir) && Array.isArray(data.cameraUp);
+    const st = hasCustom
+      ? (isSvg
+          ? Number((wasmExports as any).hlr_project_active_custom_svg?.(
+              data.cameraDir[0], data.cameraDir[1], data.cameraDir[2],
+              data.cameraUp[0], data.cameraUp[1], data.cameraUp[2],
+              mask, hidden
+            ) ?? 1)
+          : Number((wasmExports as any).hlr_project_active_custom_dxf?.(
+              data.cameraDir[0], data.cameraDir[1], data.cameraDir[2],
+              data.cameraUp[0], data.cameraUp[1], data.cameraUp[2],
+              mask, hidden
+            ) ?? 1))
+      : (isSvg
+          ? Number((wasmExports as any).hlr_project_active_svg?.(preset, mask, hidden) ?? 1)
+          : Number((wasmExports as any).hlr_project_active_dxf?.(preset, mask, hidden) ?? 1));
     const ptr = ((wasmExports as any).get_hlr_ptr?.() ?? 0) >>> 0;
     const len = ((wasmExports as any).get_hlr_len?.() ?? 0) >>> 0;
     const text = (st === 0 && ptr && len > 0)
@@ -1091,7 +1104,14 @@ self.onmessage = async (e: MessageEvent) => {
     const formatId = (data.formatId ?? 2) >>> 0;
     const mask = (data.edgeMask ?? 0) >>> 0;
     const flags = (data.flags ?? 0x06) >>> 0;
-    const st = Number((wasmExports as any).hlr_render_active_image(preset, width, height, formatId, mask, flags));
+    const hasCustom = Array.isArray(data.cameraDir) && Array.isArray(data.cameraUp);
+    const st = hasCustom
+      ? Number((wasmExports as any).hlr_render_active_custom_image?.(
+          data.cameraDir[0], data.cameraDir[1], data.cameraDir[2],
+          data.cameraUp[0], data.cameraUp[1], data.cameraUp[2],
+          width, height, formatId, mask, flags
+        ) ?? 1)
+      : Number((wasmExports as any).hlr_render_active_image(preset, width, height, formatId, mask, flags));
     const ptr = ((wasmExports as any).get_render_ptr?.() ?? 0) >>> 0;
     const len = ((wasmExports as any).get_render_len?.() ?? 0) >>> 0;
     const imgBuf = (st === 0 && ptr && len > 0)
