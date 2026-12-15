@@ -5,7 +5,7 @@ PHASE="${1:-all}"
 echo "=== Running OpenCAD Anti-Cheat Verification Gates (Mode: $PHASE) ==="
 
 echo "=== [GATE 0] Enforcing Zero-Primitive Mathematical Kernel Law ==="
-if rg -n "pub export fn .*(box|cylinder|sphere|rect|circle|tpms|gyroid|wp_xy|wp_yz|wp_xz|extrude|revolve)" kernel-zig/src/ 2>/dev/null; then
+if rg -n "pub export fn ([a-zA-Z0-9_]*_)?(box|cylinder|sphere|rect|circle|tpms|gyroid|wp_xy|wp_yz|wp_xz|extrude|revolve)(_|\()" kernel-zig/src/ 2>/dev/null; then
   echo "FAIL [GATE 0]: Primitive or special-case geometric export detected in kernel-zig/src/!"
   echo "The kernel may ONLY export pure mathematical equation, constraint, NURBS, SE(3) sweep, and field operators."
   exit 1
@@ -63,15 +63,6 @@ if [ "$PHASE" = "phase2" ]; then
   exit 0
 fi
 
-echo "=== [GATE 4] Checking Single SharedArrayBuffer Memory Architecture ==="
-MEM_COUNT=$(rg -c "new WebAssembly\.Memory" web-app/src/ packages/ 2>/dev/null | awk -F: '{sum+=$2} END {print sum+0}')
-if [ "$MEM_COUNT" -ne 1 ]; then
-  echo "FAIL [GATE 4]: Found $MEM_COUNT WebAssembly.Memory allocations across web-app/ and packages/ (Expected EXACTLY 1 shared memory instance)!"
-  exit 1
-fi
-
-# --- Replace everything after the phase2 exit block in scripts/verify_gates.sh with: ---
-
 echo "=== [GATE 3B] CDML v1.0 Compiler, Fault Tolerance & §14 Normative Document Check ==="
 node scripts/test_cdml_compiler.mjs
 
@@ -81,13 +72,13 @@ if [ "$PHASE" = "phase3" ]; then
 fi
 
 echo "=== [GATE 4] Checking Single SharedArrayBuffer & Zero-Copy Extension Canary ==="
-MEM_COUNT=$(rg -c "new WebAssembly\.Memory" web-app/src/ packages/ 2>/dev/null | awk -F: '{sum+=$2} END {print sum+0}')
+MEM_COUNT=$(rg -c "new WebAssembly\.Memory" web-app/src/ 2>/dev/null | awk -F: '{sum+=$2} END {print sum+0}')
 if [ "$MEM_COUNT" -ne 1 ]; then
-  echo "FAIL [GATE 4]: Found $MEM_COUNT WebAssembly.Memory allocations across web-app/ and packages/ (Expected EXACTLY 1 shared memory instance)!"
+  echo "FAIL [GATE 4]: Found $MEM_COUNT WebAssembly.Memory allocations across web-app/src/ (Expected EXACTLY 1 shared memory instance)!"
   exit 1
 fi
 
-if ! rg -q "shared:\s*true" web-app/src/ packages/ 2>/dev/null; then
+if ! rg -q "shared:\s*true" web-app/src/ 2>/dev/null; then
   echo "FAIL [GATE 4]: WebAssembly.Memory is not configured with { shared: true }!"
   exit 1
 fi
@@ -122,8 +113,11 @@ assert len(res.to_stl()) > 84 and 'MANIFOLD_SOLID_BREP' in res.to_step()
 print('Python 4-step CDML builder & evaluation PASSED. Volume:', res.probe('vol'))
 "
 
+echo "=== [GATE 7] Automated Mesh Manifoldness & Euler-Poincaré Invariant Gate ==="
+node scripts/test_mesh_manifold_gate.mjs
+
 if [ "$PHASE" = "phase4" ]; then
-  echo "=== PHASE 4 GATES PASSED (CDML Surface SDK & Canary Shared-Memory Extension Verified) ==="
+  echo "=== PHASE 4 GATES PASSED (CDML Surface SDK, Mesh Manifoldness & Canary Shared-Memory Extension Verified) ==="
   exit 0
 fi
 

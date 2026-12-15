@@ -11,7 +11,7 @@ assert.ok(fs.existsSync(kernelPath), `Missing kernel WASM at ${kernelPath}`);
 assert.ok(fs.existsSync(canaryPath), `Missing canary WASM at ${canaryPath}`);
 
 // 1. Single SharedArrayBuffer Memory Instance (Rule 2 & Gate 4)
-const sharedMem = new WebAssembly.Memory({ initial: 128, maximum: 512, shared: true });
+const sharedMem = new WebAssembly.Memory({ initial: 128, maximum: 4096, shared: true });
 
 let lastCommand = null;
 const opencadImports = {
@@ -199,7 +199,7 @@ const normativeDocXml = `<?xml version="1.0" encoding="UTF-8"?>
     <probe id="max_fillet_stress"
            type="face-max"
            target="solid_final"
-           face-predicate="abs(k_gauss) > 1e-6"
+           face-predicate="abs(k_mean) > 1e-6"
            quantity="field_scalar(0, x, y, z, 40.0)"/>
     <probe id="housing_volume"
            type="volume"

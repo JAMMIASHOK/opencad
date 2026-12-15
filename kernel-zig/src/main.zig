@@ -2057,24 +2057,24 @@ test "Milestone 1B+1C: CDML v1.1 ergonomics (XY chart, polyline, gt assert) + a3
         \\<?xml version="1.0" encoding="UTF-8"?>
         \\<cdml version="1.0" units="mm">
         \\  <defs>
-        \\    <var id="W" value="40"/>
-        \\    <var id="H" value="12"/>
-        \\    <var id="R" value="6"/>
-        \\    <assert id="fit" expr="W/2 gt R + 4" error="Hole too large"/>
-        \\    <assert id="fit_lt" expr="R + 4 &lt; W/2" error="Hole too large"/>
+        \\    <var id="span_x" value="40"/>
+        \\    <var id="extrude_z" value="12"/>
+        \\    <var id="hole_rad" value="6"/>
+        \\    <assert id="fit" expr="span_x/2 gt hole_rad + 4" error="Hole too large"/>
+        \\    <assert id="fit_lt" expr="hole_rad + 4 &lt; span_x/2" error="Hole too large"/>
         \\  </defs>
         \\  <body>
-        \\    <chart id="ch_top" base="XY" offset="0 0 H"/>
+        \\    <chart id="ch_top" base="XY" offset="0 0 extrude_z"/>
         \\    <sketch id="sk" chart="XY">
         \\      <wire id="outer" closed="true" role="outer">
-        \\        <polyline pts="-W/2 -W/2; W/2 -W/2; W/2 W/2; -W/2 W/2"/>
+        \\        <polyline pts="-span_x/2 -span_x/2; span_x/2 -span_x/2; span_x/2 span_x/2; -span_x/2 span_x/2"/>
         \\      </wire>
         \\      <wire id="bore" closed="true" role="hole">
-        \\        <param-curve id="cb" param="t" domain="0 1" u-expr="R*cos(2*pi*t)" v-expr="R*sin(2*pi*t)"/>
+        \\        <param-curve id="cb" param="t" domain="0 1" u-expr="hole_rad*cos(2*pi*t)" v-expr="hole_rad*sin(2*pi*t)"/>
         \\      </wire>
         \\    </sketch>
         \\    <brep id="plate">
-        \\      <sweep id="sw" sketch="sk" cap-ends="true"><trajectory><translate x="0" y="0" z-expr="H * v"/></trajectory></sweep>
+        \\      <sweep id="sw" sketch="sk" cap-ends="true"><trajectory><translate x="0" y="0" z-expr="extrude_z * v"/></trajectory></sweep>
         \\    </brep>
         \\    <probe id="vol" type="volume" target="plate"/>
         \\  </body>
@@ -2159,13 +2159,13 @@ test "Milestone 2: External DXF import + <variant-set> + sweep evaluation" {
         \\  </imports>
         \\  <defs>
         \\    <variant-set id="thickness" select="pro">
-        \\      <variant name="lite"><var id="H" value="4.0"/></variant>
-        \\      <variant name="pro"><var id="H" value="10.0"/></variant>
+        \\      <variant name="lite"><var id="extrude_z" value="4.0"/></variant>
+        \\      <variant name="pro"><var id="extrude_z" value="10.0"/></variant>
         \\    </variant-set>
         \\  </defs>
         \\  <body>
         \\    <brep id="enclosure">
-        \\      <sweep id="sw" sketch="pcb_sk" cap-ends="true"><trajectory><translate x="0" y="0" z-expr="H * v"/></trajectory></sweep>
+        \\      <sweep id="sw" sketch="pcb_sk" cap-ends="true"><trajectory><translate x="0" y="0" z-expr="extrude_z * v"/></trajectory></sweep>
         \\    </brep>
         \\    <probe id="vol" type="volume" target="enclosure"/>
         \\  </body>
@@ -2188,19 +2188,19 @@ test "Milestone 3: Bijective CDML-C compact syntax evaluation + STEP AP214 impor
     const cdmlc_doc =
         \\cdml(version="1.1", units="mm") {
         \\  defs {
-        \\    var(id="W", value="30");
-        \\    var(id="H", value="10");
-        \\    assert(id="ok", expr="W > 10", error="W too small");
+        \\    var(id="span_x", value="30");
+        \\    var(id="extrude_z", value="10");
+        \\    assert(id="ok", expr="span_x > 10", error="span_x too small");
         \\  }
         \\  body {
         \\    sketch(id="sk", chart="XY") {
         \\      wire(id="w", closed="true", role="outer") {
-        \\        polyline(pts="-W/2 -W/2; W/2 -W/2; W/2 W/2; -W/2 W/2");
+        \\        polyline(pts="-span_x/2 -span_x/2; span_x/2 -span_x/2; span_x/2 span_x/2; -span_x/2 span_x/2");
         \\      }
         \\    }
         \\    brep(id="blk") {
         \\      sweep(id="sw", sketch="sk", cap-ends="true") {
-        \\        trajectory { translate(x="0", y="0", z-expr="H * v"); }
+        \\        trajectory { translate(x="0", y="0", z-expr="extrude_z * v"); }
         \\      }
         \\    }
         \\    probe(id="vol", type="volume", target="blk");

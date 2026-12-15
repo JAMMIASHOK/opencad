@@ -5,13 +5,13 @@
 //! Example CDML-C:
 //!   cdml(version="1.0", units="mm") {
 //!     defs {
-//!       var(id="W", value="40");
-//!       assert(id="ok", expr="W > 10", error="too small");
+//!       var(id="span_x", value="40");
+//!       assert(id="ok", expr="span_x > 10", error="too small");
 //!     }
 //!     body {
 //!       sketch(id="sk", chart="XY") {
 //!         wire(id="w", closed="true", role="outer") {
-//!           polyline(pts="-W/2 -W/2; W/2 -W/2; W/2 W/2; -W/2 W/2");
+//!           polyline(pts="-span_x/2 -span_x/2; span_x/2 -span_x/2; span_x/2 span_x/2; -span_x/2 span_x/2");
 //!         }
 //!       }
 //!     }
@@ -167,13 +167,13 @@ test "CDML-C bijective compact syntax lowers cleanly to valid XML with entity es
         \\// Compact CDML-C plate
         \\cdml(version="1.0", units="mm") {
         \\  defs {
-        \\    var(id="W", value="40");
-        \\    assert(id="fit", expr="W/2 > 10", error="W too small");
+        \\    var(id="span_x", value="40");
+        \\    assert(id="fit", expr="span_x/2 > 10", error="span_x too small");
         \\  }
         \\  body {
         \\    sketch(id="sk", chart="XY") {
         \\      wire(id="w", closed="true", role="outer") {
-        \\        polyline(pts="-W/2 -W/2; W/2 -W/2; W/2 W/2; -W/2 W/2");
+        \\        polyline(pts="-span_x/2 -span_x/2; span_x/2 -span_x/2; span_x/2 span_x/2; -span_x/2 span_x/2");
         \\      }
         \\    }
         \\  }
@@ -183,6 +183,6 @@ test "CDML-C bijective compact syntax lowers cleanly to valid XML with entity es
     const xml_out = try compactToXml(alloc, cdmlc);
     defer alloc.free(xml_out);
     try std.testing.expect(std.mem.indexOf(u8, xml_out, "<cdml version=\"1.0\" units=\"mm\">") != null);
-    try std.testing.expect(std.mem.indexOf(u8, xml_out, "expr=\"W/2 &gt; 10\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, xml_out, "expr=\"span_x/2 &gt; 10\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, xml_out, "</cdml>") != null);
 }

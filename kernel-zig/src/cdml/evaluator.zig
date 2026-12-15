@@ -240,6 +240,7 @@ pub var active_evaluator: ?DocumentEvaluator = null;
 pub var active_diagnostic: Diagnostic = .{ .code = types.CDML_OK };
 pub var active_diagnostic_len: usize = 0;
 pub var active_mesh_valid: bool = false;
+var diag_msg_buf: [256]u8 = undefined;
 
 pub fn setDiagnostic(code: u32, id: []const u8, message: []const u8, line: u32) void {
     active_diagnostic = .{
@@ -700,6 +701,8 @@ pub fn cdml_get_probe_value(id_ptr: [*]const u8, id_len: usize, out_f64_ptr: *f6
 pub fn executeBodyAndExports(ev: *DocumentEvaluator, skip_heavy_file_exports: bool) u32 {
     const root = ev.root_node orelse return types.ERR_XML_SYNTAX;
     const alloc = ev.allocator;
+    active_diagnostic = .{ .code = types.CDML_OK };
+    active_diagnostic_len = 0;
     ev.syncVarValues() catch {};
     tess_export.freeDynamicExportBuffers();
 
@@ -774,13 +777,27 @@ pub fn executeBodyAndExports(ev: *DocumentEvaluator, skip_heavy_file_exports: bo
                 var err_code: u32 = types.CDML_OK;
                 const h = constructBrepSolid(ev, child, &err_code) catch {
                     if (err_code == types.CDML_OK) err_code = types.ERR_SWEEP_SELF_INTERSECT;
-                    const msg = if (err_code == types.ERR_FILLET_RADIUS_COLLAPSE and surface_brep.last_fillet_message.len > 0)
-                        surface_brep.last_fillet_message
-                    else
-                        "B-Rep construction failed";
+                    var msg: []const u8 = "B-Rep construction failed";
+                    if (err_code == types.ERR_FILLET_RADIUS_COLLAPSE and surface_brep.last_fillet_message.len > 0) {
+                        msg = surface_brep.last_fillet_message;
+                    } else if (err_code == types.ERR_SWEEP_SELF_INTERSECT and surface_brep.last_helical_info.pitch_mm > 0.0) {
+                        const hi = surface_brep.last_helical_info;
+                        msg = std.fmt.bufPrint(&diag_msg_buf,
+                            "Helical sweep self-intersects: profile_radius_mm={d:.4} pitch_mm={d:.4} max_allowable_radius_mm={d:.4} tight_pitch_limit_mm={d:.4}",
+                            .{ hi.profile_radius_mm, hi.pitch_mm, hi.max_curvature_radius_mm, hi.max_tight_pitch_radius_mm },
+                        ) catch "Helical sweep self-intersects";
+                    }
                     setDiagnostic(err_code, solid_id, msg, child.line);
                     return err_code;
                 };
+                if (surface_brep.last_helical_info.has_warning) {
+                    const hi = surface_brep.last_helical_info;
+                    const wmsg = std.fmt.bufPrint(&diag_msg_buf,
+                        "Helical tight-pitch curvature warning: profile_radius_mm={d:.4} > pitch/(2*pi)={d:.4} (pitch_mm={d:.4}, max_allowable_radius_mm={d:.4})",
+                        .{ hi.profile_radius_mm, hi.max_tight_pitch_radius_mm, hi.pitch_mm, hi.max_curvature_radius_mm },
+                    ) catch "Helical curvature warning";
+                    setDiagnostic(types.WARN_HELICAL_CURVATURE, solid_id, wmsg, child.line);
+                }
                 ev.solids.put(solid_id, h) catch {};
                 ev.active_solid_h = h;
             } else if (std.mem.eql(u8, child.tag, "implicit")) {
@@ -802,8 +819,18 @@ pub fn executeBodyAndExports(ev: *DocumentEvaluator, skip_heavy_file_exports: bo
             } else if (std.mem.eql(u8, child.tag, "csg")) {
                 const solid_id = child.getAttr("id") orelse "csg";
                 const h = constructCsgSolid(ev, child) catch {
-                    setDiagnostic(types.ERR_SSI_CONVERGENCE, solid_id, "CSG boolean evaluation failed", child.line);
-                    return types.ERR_SSI_CONVERGENCE;
+                    const code = if (surface_brep.last_brep_status == types.ERR_BOOLEAN_COPLANAR or surface_brep.last_brep_status == types.ERR_BOOLEAN_TANGENT)
+                        surface_brep.last_brep_status
+                    else
+                        types.ERR_SSI_CONVERGENCE;
+                    const msg = if (code == types.ERR_BOOLEAN_COPLANAR)
+                        "Boolean operands have degenerate coplanar face overlap with zero volumetric penetration"
+                    else if (code == types.ERR_BOOLEAN_TANGENT)
+                        "Boolean operands have degenerate tangent contact or zero-thickness vertex touch"
+                    else
+                        "CSG boolean evaluation failed";
+                    setDiagnostic(code, solid_id, msg, child.line);
+                    return code;
                 };
                 ev.solids.put(solid_id, h) catch {};
                 ev.active_solid_h = h;

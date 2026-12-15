@@ -25,8 +25,20 @@ pub const ERR_EULER_POINCARE: u32 = 0x0404;
 pub const ERR_NON_MANIFOLD_EDGE: u32 = 0x0405;
 pub const ERR_REGION_UNBOUNDED: u32 = 0x0406;
 pub const ERR_TOPOID_OVERFLOW: u32 = 0x0407;
+pub const ERR_BOOLEAN_COPLANAR: u32 = 0x0408;
+pub const ERR_BOOLEAN_TANGENT: u32 = 0x0409;
+pub const WARN_HELICAL_CURVATURE: u32 = 0x0410;
+
+pub const HelicalSweepInfo = struct {
+    has_warning: bool = false,
+    pitch_mm: f64 = 0.0,
+    profile_radius_mm: f64 = 0.0,
+    max_curvature_radius_mm: f64 = 0.0,
+    max_tight_pitch_radius_mm: f64 = 0.0,
+};
 
 pub var last_brep_status: u32 = 0;
+pub var last_helical_info: HelicalSweepInfo = .{};
 
 pub fn makeTopoId(solid_id: u32, subshape_type: u8, local_idx: u32) TopoId {
     const f_hash = (@as(u64, solid_id) << 32) | @as(u64, local_idx);
@@ -1431,6 +1443,7 @@ pub fn sweepMorphingSE3(
     cap_ends: bool,
 ) !u64 {
     last_brep_status = 0;
+    last_helical_info = .{};
     if (sections.len == 0 or traj_steps.len < 2) {
         last_brep_status = ERR_SWEEP_SELF_INTERSECT;
         return error.SweepSelfIntersect;
@@ -1951,26 +1964,58 @@ pub fn sweepMorphingSE3(
 
         if (has_rotating_span) {
             var max_axial_extent: f64 = 0.0;
+            var r_profile_max: f64 = 0.0;
+            var r_helix_mean: f64 = 0.0;
             const M0 = loop_M[0];
             for (0..K) |k| {
                 const R_k = R_mats[k];
                 var z_lo: f64 = 1e30;
                 var z_hi: f64 = -1e30;
+                var c_rot = Vec3d.zero();
                 for (0..M0) |i| {
                     const rot_c = R_k.mulVec(getBodyPos(body_pos, loop_v_base[0], i, k, K, is_rigid_section));
+                    c_rot = c_rot.add(rot_c);
                     const z_proj = rot_c.dot(omega_hat);
                     if (z_proj < z_lo) z_lo = z_proj;
                     if (z_proj > z_hi) z_hi = z_proj;
                 }
+                c_rot = c_rot.scale(1.0 / @as(f64, @floatFromInt(M0)));
+                const c_perp = c_rot.sub(omega_hat.scale(c_rot.dot(omega_hat)));
+                r_helix_mean += c_perp.length();
+                for (0..M0) |i| {
+                    const rot_c = R_k.mulVec(getBodyPos(body_pos, loop_v_base[0], i, k, K, is_rigid_section));
+                    const dr = rot_c.sub(c_rot).length();
+                    if (dr > r_profile_max) r_profile_max = dr;
+                }
                 const ext = z_hi - z_lo;
                 if (ext > max_axial_extent) max_axial_extent = ext;
             }
+            r_helix_mean /= @as(f64, @floatFromInt(K));
+
+            const b_pitch = min_pitch / (2.0 * std.math.pi);
+            const rho_helix = if (r_helix_mean > 1e-7)
+                (r_helix_mean * r_helix_mean + b_pitch * b_pitch) / r_helix_mean
+            else
+                1e30;
+            const max_allowable_r = @min(0.5 * min_pitch, rho_helix);
+
+            last_helical_info = .{
+                .has_warning = (r_profile_max > b_pitch + 1e-7),
+                .pitch_mm = min_pitch,
+                .profile_radius_mm = r_profile_max,
+                .max_curvature_radius_mm = max_allowable_r,
+                .max_tight_pitch_radius_mm = b_pitch,
+            };
 
             if (min_pitch <= 1e-7) {
                 last_brep_status = ERR_SWEEP_SELF_INTERSECT;
                 return error.SweepSelfIntersect;
             }
             if (max_axial_extent > 1e-7 and max_axial_extent >= min_pitch - 1e-7) {
+                last_brep_status = ERR_SWEEP_SELF_INTERSECT;
+                return error.SweepSelfIntersect;
+            }
+            if (r_helix_mean > 1e-7 and r_profile_max >= rho_helix - 1e-7) {
                 last_brep_status = ERR_SWEEP_SELF_INTERSECT;
                 return error.SweepSelfIntersect;
             }
@@ -4297,6 +4342,305 @@ fn clipAndEmitCsgTriangle(
     }
 }
 
+pub const DegenerateContactKind = enum {
+    none,
+    coplanar_overlap,
+    tangent_contact,
+    vertex_touch,
+};
+
+pub fn triAspectRatio(a: Vec3d, b: Vec3d, c: Vec3d) f64 {
+    const l0 = b.sub(a).length();
+    const l1 = c.sub(b).length();
+    const l2 = a.sub(c).length();
+    const l_max = @max(l0, @max(l1, l2));
+    if (l_max <= 1e-14) return 1.0;
+    const area2 = b.sub(a).cross(c.sub(a)).length(); // 2 * Area
+    if (area2 <= 1e-16) return 1e30;
+    const min_alt = area2 / l_max;
+    return l_max / min_alt;
+}
+
+fn tri2dPointInTri(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64, eps: f64) bool {
+    const s1 = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+    const s2 = (cx - bx) * (py - by) - (cy - by) * (px - bx);
+    const s3 = (ax - cx) * (py - cy) - (ay - cy) * (px - cx);
+    const all_pos = (s1 >= -eps and s2 >= -eps and s3 >= -eps);
+    const all_neg = (s1 <= eps and s2 <= eps and s3 <= eps);
+    return all_pos or all_neg;
+}
+
+fn seg2dCross(ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64) f64 {
+    return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+}
+
+fn trisCoplanar2DOverlap(a0: Vec3d, a1: Vec3d, a2: Vec3d, b0: Vec3d, b1: Vec3d, b2: Vec3d, nrm: Vec3d) bool {
+    // Project onto the dominant orthogonal plane to avoid coordinate degeneracy
+    const ax = @abs(nrm.x);
+    const ay = @abs(nrm.y);
+    const az = @abs(nrm.z);
+    const drop_axis: u8 = if (ax >= ay and ax >= az) 0 else if (ay >= az) 1 else 2;
+    const proj = struct {
+        fn p2(v: Vec3d, drop: u8) [2]f64 {
+            return switch (drop) {
+                0 => .{ v.y, v.z },
+                1 => .{ v.x, v.z },
+                else => .{ v.x, v.y },
+            };
+        }
+    }.p2;
+
+    const pa = [3][2]f64{ proj(a0, drop_axis), proj(a1, drop_axis), proj(a2, drop_axis) };
+    const pb = [3][2]f64{ proj(b0, drop_axis), proj(b1, drop_axis), proj(b2, drop_axis) };
+    const eps = 1e-6;
+
+    // Centroids and vertices containment (counts only genuine interior overlap, or multi-point coincidence)
+    const ca = [2]f64{ (pa[0][0] + pa[1][0] + pa[2][0]) / 3.0, (pa[0][1] + pa[1][1] + pa[2][1]) / 3.0 };
+    const cb = [2]f64{ (pb[0][0] + pb[1][0] + pb[2][0]) / 3.0, (pb[0][1] + pb[1][1] + pb[2][1]) / 3.0 };
+    if (tri2dPointInTri(ca[0], ca[1], pb[0][0], pb[0][1], pb[1][0], pb[1][1], pb[2][0], pb[2][1], -eps)) return true;
+    if (tri2dPointInTri(cb[0], cb[1], pa[0][0], pa[0][1], pa[1][0], pa[1][1], pa[2][0], pa[2][1], -eps)) return true;
+
+    for (pa) |pt| {
+        if (tri2dPointInTri(pt[0], pt[1], pb[0][0], pb[0][1], pb[1][0], pb[1][1], pb[2][0], pb[2][1], -eps)) return true;
+    }
+    for (pb) |pt| {
+        if (tri2dPointInTri(pt[0], pt[1], pa[0][0], pa[0][1], pa[1][0], pa[1][1], pa[2][0], pa[2][1], -eps)) return true;
+    }
+
+    // Proper edge-edge crossings or edge-midpoint overlaps
+    for (0..3) |i| {
+        const ae0 = pa[i];
+        const ae1 = pa[(i + 1) % 3];
+        const mid_a = [2]f64{ 0.5 * (ae0[0] + ae1[0]), 0.5 * (ae0[1] + ae1[1]) };
+        if (tri2dPointInTri(mid_a[0], mid_a[1], pb[0][0], pb[0][1], pb[1][0], pb[1][1], pb[2][0], pb[2][1], -eps)) return true;
+        for (0..3) |j| {
+            const be0 = pb[j];
+            const be1 = pb[(j + 1) % 3];
+            const d1 = seg2dCross(be0[0], be0[1], be1[0], be1[1], ae0[0], ae0[1]);
+            const d2 = seg2dCross(be0[0], be0[1], be1[0], be1[1], ae1[0], ae1[1]);
+            const d3 = seg2dCross(ae0[0], ae0[1], ae1[0], ae1[1], be0[0], be0[1]);
+            const d4 = seg2dCross(ae0[0], ae0[1], ae1[0], ae1[1], be1[0], be1[1]);
+            if (((d1 > eps and d2 < -eps) or (d1 < -eps and d2 > eps)) and
+                ((d3 > eps and d4 < -eps) or (d3 < -eps and d4 > eps)))
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// Epsilon-band geometric guard detecting coplanar face overlaps, tangent contacts,
+/// and zero-thickness vertex touches when two B-Rep operands graze with zero volumetric penetration.
+pub fn detectDegenerateBooleanContact(lm: *const BRepSolid, rm: *const BRepSolid, op: u32) DegenerateContactKind {
+    _ = op;
+    const COPLANAR_NRM_DOT: f64 = 1.0 - 1e-7;
+    const COPLANAR_DIST_EPS: f64 = 1e-5;
+    const TANGENT_GAP_EPS: f64 = 1e-5;
+    const VERTEX_TOUCH_EPS: f64 = 1e-6;
+    const INTERIOR_PENETRATION_EPS: f64 = 1e-4;
+
+    if (lm.vertices.items.len == 0 or rm.vertices.items.len == 0) return .none;
+    if (lm.indices.items.len < 3 or rm.indices.items.len < 3) return .none;
+
+    var min_a = Vec3d.init(1e30, 1e30, 1e30);
+    var max_a = Vec3d.init(-1e30, -1e30, -1e30);
+    for (lm.vertices.items) |v| {
+        min_a.x = @min(min_a.x, v.x);
+        min_a.y = @min(min_a.y, v.y);
+        min_a.z = @min(min_a.z, v.z);
+        max_a.x = @max(max_a.x, v.x);
+        max_a.y = @max(max_a.y, v.y);
+        max_a.z = @max(max_a.z, v.z);
+    }
+
+    var min_b = Vec3d.init(1e30, 1e30, 1e30);
+    var max_b = Vec3d.init(-1e30, -1e30, -1e30);
+    for (rm.vertices.items) |v| {
+        min_b.x = @min(min_b.x, v.x);
+        min_b.y = @min(min_b.y, v.y);
+        min_b.z = @min(min_b.z, v.z);
+        max_b.x = @max(max_b.x, v.x);
+        max_b.y = @max(max_b.y, v.y);
+        max_b.z = @max(max_b.z, v.z);
+    }
+
+    // Disjoint beyond tolerance band -> valid disjoint operands
+    if (max_a.x < min_b.x - TANGENT_GAP_EPS or min_a.x > max_b.x + TANGENT_GAP_EPS or
+        max_a.y < min_b.y - TANGENT_GAP_EPS or min_a.y > max_b.y + TANGENT_GAP_EPS or
+        max_a.z < min_b.z - TANGENT_GAP_EPS or min_a.z > max_b.z + TANGENT_GAP_EPS)
+    {
+        return .none;
+    }
+
+    // Check for genuine volumetric penetration (if either operand has points strictly inside the other)
+    const evalSd = struct {
+        fn sd(brep: *const BRepSolid, pt: Vec3d) f64 {
+            const mut_b: *BRepSolid = @constCast(brep);
+            if (mut_b.getOrBuildBvh()) |bvh| {
+                return bvh.evalSignedDist(pt);
+            }
+            return evalPointInBrepMeshLinear(brep, pt);
+        }
+    }.sd;
+
+    for (lm.vertices.items) |vp| {
+        if (vp.x < min_b.x - 1e-4 or vp.x > max_b.x + 1e-4 or
+            vp.y < min_b.y - 1e-4 or vp.y > max_b.y + 1e-4 or
+            vp.z < min_b.z - 1e-4 or vp.z > max_b.z + 1e-4) continue;
+        if (evalSd(rm, vp) < -INTERIOR_PENETRATION_EPS) return .none;
+    }
+    const ta_cnt = lm.indices.items.len / 3;
+    for (0..ta_cnt) |t| {
+        const p0 = lm.vertices.items[lm.indices.items[t * 3 + 0]];
+        const p1 = lm.vertices.items[lm.indices.items[t * 3 + 1]];
+        const p2 = lm.vertices.items[lm.indices.items[t * 3 + 2]];
+        const c = p0.add(p1).add(p2).scale(1.0 / 3.0);
+        if (evalSd(rm, c) < -INTERIOR_PENETRATION_EPS) return .none;
+        const m0 = p0.add(p1).scale(0.5);
+        const m1 = p1.add(p2).scale(0.5);
+        const m2 = p2.add(p0).scale(0.5);
+        if (evalSd(rm, m0) < -INTERIOR_PENETRATION_EPS) return .none;
+        if (evalSd(rm, m1) < -INTERIOR_PENETRATION_EPS) return .none;
+        if (evalSd(rm, m2) < -INTERIOR_PENETRATION_EPS) return .none;
+    }
+
+    for (rm.vertices.items) |vp| {
+        if (vp.x < min_a.x - 1e-4 or vp.x > max_a.x + 1e-4 or
+            vp.y < min_a.y - 1e-4 or vp.y > max_a.y + 1e-4 or
+            vp.z < min_a.z - 1e-4 or vp.z > max_a.z + 1e-4) continue;
+        if (evalSd(lm, vp) < -INTERIOR_PENETRATION_EPS) return .none;
+    }
+    const tb_cnt = rm.indices.items.len / 3;
+    for (0..tb_cnt) |t| {
+        const p0 = rm.vertices.items[rm.indices.items[t * 3 + 0]];
+        const p1 = rm.vertices.items[rm.indices.items[t * 3 + 1]];
+        const p2 = rm.vertices.items[rm.indices.items[t * 3 + 2]];
+        const c = p0.add(p1).add(p2).scale(1.0 / 3.0);
+        if (evalSd(lm, c) < -INTERIOR_PENETRATION_EPS) return .none;
+        const m0 = p0.add(p1).scale(0.5);
+        const m1 = p1.add(p2).scale(0.5);
+        const m2 = p2.add(p0).scale(0.5);
+        if (evalSd(lm, m0) < -INTERIOR_PENETRATION_EPS) return .none;
+        if (evalSd(lm, m1) < -INTERIOR_PENETRATION_EPS) return .none;
+        if (evalSd(lm, m2) < -INTERIOR_PENETRATION_EPS) return .none;
+    }
+
+    // Zero volumetric penetration yet AABBs touch within epsilon band -> classify grazing contact
+    var found_coplanar = false;
+    var found_tangent = false;
+    var found_vertex_touch = false;
+
+    const max_pairs = 4096;
+    if (ta_cnt <= max_pairs and tb_cnt <= max_pairs) {
+        for (0..ta_cnt) |ta| {
+            const a0 = lm.vertices.items[lm.indices.items[ta * 3 + 0]];
+            const a1 = lm.vertices.items[lm.indices.items[ta * 3 + 1]];
+            const a2 = lm.vertices.items[lm.indices.items[ta * 3 + 2]];
+            const amin_x = @min(a0.x, @min(a1.x, a2.x)) - TANGENT_GAP_EPS;
+            const amax_x = @max(a0.x, @max(a1.x, a2.x)) + TANGENT_GAP_EPS;
+            const amin_y = @min(a0.y, @min(a1.y, a2.y)) - TANGENT_GAP_EPS;
+            const amax_y = @max(a0.y, @max(a1.y, a2.y)) + TANGENT_GAP_EPS;
+            const amin_z = @min(a0.z, @min(a1.z, a2.z)) - TANGENT_GAP_EPS;
+            const amax_z = @max(a0.z, @max(a1.z, a2.z)) + TANGENT_GAP_EPS;
+            if (amax_x < min_b.x or amin_x > max_b.x or
+                amax_y < min_b.y or amin_y > max_b.y or
+                amax_z < min_b.z or amin_z > max_b.z) continue;
+
+            const na_raw = a1.sub(a0).cross(a2.sub(a0));
+            if (na_raw.length() < 1e-14) continue;
+            const na = na_raw.normalize();
+
+            for (0..tb_cnt) |tb| {
+                const b0 = rm.vertices.items[rm.indices.items[tb * 3 + 0]];
+                const b1 = rm.vertices.items[rm.indices.items[tb * 3 + 1]];
+                const b2 = rm.vertices.items[rm.indices.items[tb * 3 + 2]];
+                if (@max(b0.x, @max(b1.x, b2.x)) < amin_x or @min(b0.x, @min(b1.x, b2.x)) > amax_x or
+                    @max(b0.y, @max(b1.y, b2.y)) < amin_y or @min(b0.y, @min(b1.y, b2.y)) > amax_y or
+                    @max(b0.z, @max(b1.z, b2.z)) < amin_z or @min(b0.z, @min(b1.z, b2.z)) > amax_z) continue;
+
+                const nb_raw = b1.sub(b0).cross(b2.sub(b0));
+                if (nb_raw.length() < 1e-14) continue;
+                const nb = nb_raw.normalize();
+
+                const ndot = na.dot(nb);
+                if (@abs(ndot) >= COPLANAR_NRM_DOT) {
+                    const d0 = @abs(na.dot(b0.sub(a0)));
+                    const d1 = @abs(na.dot(b1.sub(a0)));
+                    const d2 = @abs(na.dot(b2.sub(a0)));
+                    if (@max(d0, @max(d1, d2)) <= COPLANAR_DIST_EPS) {
+                        if (trisCoplanar2DOverlap(a0, a1, a2, b0, b1, b2, na)) {
+                            found_coplanar = true;
+                        }
+                    }
+                }
+
+                // Distance check for tangent cylinder/curved face contacts and vertex touches
+                const d_eps_sq = TANGENT_GAP_EPS * TANGENT_GAP_EPS;
+                const v_eps_sq = VERTEX_TOUCH_EPS * VERTEX_TOUCH_EPS;
+                var tri_touch = false;
+                var interior_or_edge_touch = false;
+
+                inline for ([3]Vec3d{ a0, a1, a2 }) |va| {
+                    if (pointToTriangleDistSq(va, b0, b1, b2) <= d_eps_sq) {
+                        tri_touch = true;
+                        const min_bv_sq = @min(vec3LenSq(va.sub(b0)), @min(vec3LenSq(va.sub(b1)), vec3LenSq(va.sub(b2))));
+                        if (min_bv_sq > v_eps_sq) interior_or_edge_touch = true;
+                    }
+                }
+                inline for ([3]Vec3d{ b0, b1, b2 }) |vb| {
+                    if (pointToTriangleDistSq(vb, a0, a1, a2) <= d_eps_sq) {
+                        tri_touch = true;
+                        const min_av_sq = @min(vec3LenSq(vb.sub(a0)), @min(vec3LenSq(vb.sub(a1)), vec3LenSq(vb.sub(a2))));
+                        if (min_av_sq > v_eps_sq) interior_or_edge_touch = true;
+                    }
+                }
+                const m_a = [3]Vec3d{ a0.add(a1).scale(0.5), a1.add(a2).scale(0.5), a2.add(a0).scale(0.5) };
+                for (m_a) |ma| {
+                    if (pointToTriangleDistSq(ma, b0, b1, b2) <= d_eps_sq) {
+                        tri_touch = true;
+                        interior_or_edge_touch = true;
+                    }
+                }
+                const m_b = [3]Vec3d{ b0.add(b1).scale(0.5), b1.add(b2).scale(0.5), b2.add(b0).scale(0.5) };
+                for (m_b) |mb| {
+                    if (pointToTriangleDistSq(mb, a0, a1, a2) <= d_eps_sq) {
+                        tri_touch = true;
+                        interior_or_edge_touch = true;
+                    }
+                }
+                if (tri_touch) {
+                    if (interior_or_edge_touch and ndot < -0.75) {
+                        found_tangent = true;
+                    }
+                    inline for ([3]Vec3d{ a0, a1, a2 }) |va| {
+                        inline for ([3]Vec3d{ b0, b1, b2 }) |vb| {
+                            if (vec3LenSq(va.sub(vb)) <= v_eps_sq) found_vertex_touch = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (found_coplanar) return .coplanar_overlap;
+    if (found_tangent) return .tangent_contact;
+    if (found_vertex_touch) return .vertex_touch;
+
+    // Fallback tight vertex proximity check on larger meshes
+    const v_eps_sq = VERTEX_TOUCH_EPS * VERTEX_TOUCH_EPS;
+    for (lm.vertices.items) |va| {
+        if (va.x < min_b.x - TANGENT_GAP_EPS or va.x > max_b.x + TANGENT_GAP_EPS or
+            va.y < min_b.y - TANGENT_GAP_EPS or va.y > max_b.y + TANGENT_GAP_EPS or
+            va.z < min_b.z - TANGENT_GAP_EPS or va.z > max_b.z + TANGENT_GAP_EPS) continue;
+        for (rm.vertices.items) |vb| {
+            if (vec3LenSq(va.sub(vb)) <= v_eps_sq) return .vertex_touch;
+        }
+    }
+
+    return .none;
+}
+
 /// Resolves a CSG node into an evaluated mesh stored in `solid_brep_store[handle]`,
 /// subdividing straddling triangles along $F(\mathbf{x}) = 0$, welding shared intersection vertices,
 /// and preserving 192-bit `TopoId`s (§9.1–§9.4).
@@ -4321,6 +4665,22 @@ pub fn materializeCsgNode(
 
     const left_mesh = solid_brep_store.getPtr(node.left);
     const right_mesh = solid_brep_store.getPtr(node.right);
+
+    const both_pure_brep = ((node.left >> 62) == 0b00 and (node.right >> 62) == 0b00);
+    if (both_pure_brep and left_mesh != null and right_mesh != null and node.right != node.left) {
+        const contact = detectDegenerateBooleanContact(left_mesh.?, right_mesh.?, node.op);
+        switch (contact) {
+            .coplanar_overlap => {
+                last_brep_status = ERR_BOOLEAN_COPLANAR;
+                return error.BooleanCoplanarOverlap;
+            },
+            .tangent_contact, .vertex_touch => {
+                last_brep_status = ERR_BOOLEAN_TANGENT;
+                return error.BooleanTangentContact;
+            },
+            .none => {},
+        }
+    }
 
     const solid_id: u32 = @intCast(handle & 0xFFFFFFFF);
     var out = BRepSolid.init(allocator, solid_id);
@@ -5050,6 +5410,423 @@ fn stitchAndCleanCsgMesh(out: *BRepSolid, allocator: std.mem.Allocator) !void {
             }
         }
     }
+
+    // --- Stage 5: Post-Boolean Needle Edge-Collapse & Constrained Delaunay Retriangulation ---
+    collapseAndRetriangulateCsgSeams(out, allocator) catch {};
+}
+
+/// Eliminates extreme needle triangles (aspect ratio > 20:1) along boolean intersection seams via
+/// manifold link-condition-verified short-edge collapse followed by constrained coplanar Delaunay edge flips.
+pub fn collapseAndRetriangulateCsgSeams(out: *BRepSolid, allocator: std.mem.Allocator) !void {
+    const AR_LIMIT: f64 = 20.0;
+    const max_tris: usize = 200_000;
+
+    // Pass 5A: Manifold link-condition short-edge collapse (up to 3 sweeps)
+    for (0..3) |_| {
+        const v_count = out.vertices.items.len;
+        const tri_count = out.indices.items.len / 3;
+        if (tri_count < 4 or v_count < 4 or tri_count > max_tris) break;
+
+        var pos_map = std.AutoHashMap(u64, u32).init(allocator);
+        defer pos_map.deinit();
+        const pos_id = try allocator.alloc(u32, v_count);
+        defer allocator.free(pos_id);
+        var canon_pos: std.ArrayList(Vec3d) = .empty;
+        defer canon_pos.deinit(allocator);
+        var canon_rep: std.ArrayList(u32) = .empty;
+        defer canon_rep.deinit(allocator);
+
+        for (out.vertices.items, 0..) |vp, vi| {
+            const pk = hashPosOnlyKey(vp);
+            if (pos_map.get(pk)) |pid| {
+                pos_id[vi] = pid;
+            } else {
+                const pid: u32 = @intCast(canon_pos.items.len);
+                try pos_map.put(pk, pid);
+                try canon_pos.append(allocator, vp);
+                try canon_rep.append(allocator, @intCast(vi));
+                pos_id[vi] = pid;
+            }
+        }
+
+        const num_pos = canon_pos.items.len;
+        const vert_edge_cnt = try allocator.alloc(std.ArrayList(u32), num_pos);
+        for (vert_edge_cnt) |*lst| lst.* = .empty;
+        defer {
+            for (vert_edge_cnt) |*lst| lst.deinit(allocator);
+            allocator.free(vert_edge_cnt);
+        }
+
+        const vert_nbrs = try allocator.alloc(std.ArrayList(u32), num_pos);
+        for (vert_nbrs) |*lst| lst.* = .empty;
+        defer {
+            for (vert_nbrs) |*lst| lst.deinit(allocator);
+            allocator.free(vert_nbrs);
+        }
+
+        const vert_tris = try allocator.alloc(std.ArrayList(usize), num_pos);
+        for (vert_tris) |*lst| lst.* = .empty;
+        defer {
+            for (vert_tris) |*lst| lst.deinit(allocator);
+            allocator.free(vert_tris);
+        }
+
+        const CanonEdgeAdj = struct { t0: usize, t1: usize = std.math.maxInt(usize), count: u8 = 1 };
+        var canon_edges = std.AutoHashMap(u64, CanonEdgeAdj).init(allocator);
+        defer canon_edges.deinit();
+        try canon_edges.ensureTotalCapacity(@intCast(@min(tri_count * 2, 400_000)));
+
+        const is_seam_vert = try allocator.alloc(bool, num_pos);
+        defer allocator.free(is_seam_vert);
+        @memset(is_seam_vert, false);
+
+        const is_nm_vert = try allocator.alloc(bool, num_pos);
+        defer allocator.free(is_nm_vert);
+        @memset(is_nm_vert, false);
+
+        const is_bnd_vert = try allocator.alloc(bool, num_pos);
+        defer allocator.free(is_bnd_vert);
+        @memset(is_bnd_vert, false);
+
+        for (0..tri_count) |t| {
+            const c = [3]u32{
+                pos_id[out.indices.items[t * 3 + 0]],
+                pos_id[out.indices.items[t * 3 + 1]],
+                pos_id[out.indices.items[t * 3 + 2]],
+            };
+            if (c[0] == c[1] or c[1] == c[2] or c[2] == c[0]) continue;
+            inline for (c) |cv| try vert_tris[cv].append(allocator, t);
+            inline for ([3][2]u32{ .{ c[0], c[1] }, .{ c[1], c[2] }, .{ c[2], c[0] } }) |e| {
+                const ek = makeUndirectedEdgeKey(e[0], e[1]);
+                const gop = try canon_edges.getOrPut(ek);
+                if (gop.found_existing) {
+                    if (gop.value_ptr.count == 1) gop.value_ptr.t1 = t;
+                    gop.value_ptr.count +|= 1;
+                } else {
+                    gop.value_ptr.* = .{ .t0 = t };
+                }
+            }
+        }
+
+        var eit = canon_edges.iterator();
+        while (eit.next()) |entry| {
+            const adj = entry.value_ptr.*;
+            const u: u32 = @intCast(entry.key_ptr.* >> 32);
+            const v: u32 = @intCast(entry.key_ptr.* & 0xFFFFFFFF);
+            try vert_nbrs[u].append(allocator, v);
+            try vert_nbrs[v].append(allocator, u);
+            if (adj.count == 1) {
+                is_bnd_vert[u] = true;
+                is_bnd_vert[v] = true;
+                is_seam_vert[u] = true;
+                is_seam_vert[v] = true;
+            } else if (adj.count > 2) {
+                is_nm_vert[u] = true;
+                is_nm_vert[v] = true;
+            } else if (adj.count == 2) {
+                if (adj.t0 < out.triangle_to_topo_id.items.len and adj.t1 < out.triangle_to_topo_id.items.len) {
+                    if (!out.triangle_to_topo_id.items[adj.t0].eql(out.triangle_to_topo_id.items[adj.t1])) {
+                        is_seam_vert[u] = true;
+                        is_seam_vert[v] = true;
+                    }
+                }
+                const n0 = out.vertices.items[out.indices.items[adj.t0 * 3 + 1]].sub(out.vertices.items[out.indices.items[adj.t0 * 3 + 0]])
+                    .cross(out.vertices.items[out.indices.items[adj.t0 * 3 + 2]].sub(out.vertices.items[out.indices.items[adj.t0 * 3 + 0]]));
+                const n1 = out.vertices.items[out.indices.items[adj.t1 * 3 + 1]].sub(out.vertices.items[out.indices.items[adj.t1 * 3 + 0]])
+                    .cross(out.vertices.items[out.indices.items[adj.t1 * 3 + 2]].sub(out.vertices.items[out.indices.items[adj.t1 * 3 + 0]]));
+                const l0 = n0.length();
+                const l1 = n1.length();
+                if (l0 > 1e-14 and l1 > 1e-14 and (n0.dot(n1) / (l0 * l1)) < 0.85) {
+                    is_seam_vert[u] = true;
+                    is_seam_vert[v] = true;
+                }
+            }
+        }
+
+        const vert_locked = try allocator.alloc(bool, num_pos);
+        defer allocator.free(vert_locked);
+        @memset(vert_locked, false);
+
+        const tri_deleted = try allocator.alloc(bool, tri_count);
+        defer allocator.free(tri_deleted);
+        @memset(tri_deleted, false);
+
+        var collapsed_any = false;
+
+        for (0..tri_count) |t| {
+            if (tri_deleted[t]) continue;
+            const ir = [3]u32{
+                out.indices.items[t * 3 + 0],
+                out.indices.items[t * 3 + 1],
+                out.indices.items[t * 3 + 2],
+            };
+            const cr = [3]u32{ pos_id[ir[0]], pos_id[ir[1]], pos_id[ir[2]] };
+            if (cr[0] == cr[1] or cr[1] == cr[2] or cr[2] == cr[0]) continue;
+
+            const ar = triAspectRatio(out.vertices.items[ir[0]], out.vertices.items[ir[1]], out.vertices.items[ir[2]]);
+            if (ar <= AR_LIMIT) continue;
+
+            // Find shortest edge in needle triangle
+            var best_ei: usize = 0;
+            var best_len: f64 = 1e30;
+            for (0..3) |ei| {
+                const len_e = out.vertices.items[ir[(ei + 1) % 3]].sub(out.vertices.items[ir[ei]]).length();
+                if (len_e < best_len) {
+                    best_len = len_e;
+                    best_ei = ei;
+                }
+            }
+
+            const ca = cr[best_ei];
+            const cb = cr[(best_ei + 1) % 3];
+            const ia = ir[best_ei];
+            const ib = ir[(best_ei + 1) % 3];
+            if (vert_locked[ca] or vert_locked[cb]) continue;
+            if (is_nm_vert[ca] or is_nm_vert[cb]) continue;
+
+            const ek = makeUndirectedEdgeKey(ca, cb);
+            const eadj = canon_edges.get(ek) orelse continue;
+            if (eadj.count != 2 and eadj.count != 1) continue;
+            if (eadj.count == 2 and (is_bnd_vert[ca] != is_bnd_vert[cb])) continue;
+
+            // Canonical link condition: |N(ca) \cap N(cb)| == eadj.count
+            var common_nbrs: usize = 0;
+            for (vert_nbrs[ca].items) |na_v| {
+                for (vert_nbrs[cb].items) |nb_v| {
+                    if (na_v == nb_v) {
+                        common_nbrs += 1;
+                        break;
+                    }
+                }
+            }
+            if (common_nbrs != eadj.count) continue;
+
+            // Never destroy two distinct sharp/seam corners; keep seam vertex fixed and drop non-seam vertex
+            if (is_seam_vert[ca] and is_seam_vert[cb] and is_bnd_vert[ca]) continue;
+
+            var drop_c = ca;
+            var keep_c = cb;
+            var keep_raw = ib;
+            if (is_seam_vert[ca] and !is_seam_vert[cb]) {
+                drop_c = cb;
+                keep_c = ca;
+                keep_raw = ia;
+            }
+            // If drop_c sits on a sharp seam corner, ensure keep_c stays on same flat face tangent (skip double-seam corner)
+            if (is_seam_vert[drop_c] and is_seam_vert[keep_c]) {
+                // Allow only if drop_c touches at most 2 seam edges collinearly (all seam triangles on smooth edge)
+                var crease_edges: usize = 0;
+                for (vert_nbrs[drop_c].items) |nv| {
+                    const ne = canon_edges.get(makeUndirectedEdgeKey(drop_c, nv)) orelse continue;
+                    if (ne.count == 2) {
+                        const fn0 = out.vertices.items[out.indices.items[ne.t0 * 3 + 1]].sub(out.vertices.items[out.indices.items[ne.t0 * 3 + 0]])
+                            .cross(out.vertices.items[out.indices.items[ne.t0 * 3 + 2]].sub(out.vertices.items[out.indices.items[ne.t0 * 3 + 0]]));
+                        const fn1 = out.vertices.items[out.indices.items[ne.t1 * 3 + 1]].sub(out.vertices.items[out.indices.items[ne.t1 * 3 + 0]])
+                            .cross(out.vertices.items[out.indices.items[ne.t1 * 3 + 2]].sub(out.vertices.items[out.indices.items[ne.t1 * 3 + 0]]));
+                        const fl0 = fn0.length();
+                        const fl1 = fn1.length();
+                        if (fl0 > 1e-14 and fl1 > 1e-14 and (fn0.dot(fn1) / (fl0 * fl1)) < 0.85) crease_edges += 1;
+                    }
+                }
+                if (crease_edges > 2) continue;
+            }
+
+            // Geometric validation over every surviving triangle touching drop_c
+            const keep_pos = canon_pos.items[keep_c];
+            var geom_ok = true;
+            for (vert_tris[drop_c].items) |nt| {
+                if (tri_deleted[nt]) {
+                    geom_ok = false;
+                    break;
+                }
+                const ni = [3]u32{
+                    out.indices.items[nt * 3 + 0],
+                    out.indices.items[nt * 3 + 1],
+                    out.indices.items[nt * 3 + 2],
+                };
+                const nc = [3]u32{ pos_id[ni[0]], pos_id[ni[1]], pos_id[ni[2]] };
+                if (nc[0] == keep_c or nc[1] == keep_c or nc[2] == keep_c) continue; // deleted triangle sharing collapsed edge
+
+                const old_p = [3]Vec3d{ out.vertices.items[ni[0]], out.vertices.items[ni[1]], out.vertices.items[ni[2]] };
+                const n_before = old_p[1].sub(old_p[0]).cross(old_p[2].sub(old_p[0]));
+                const l_before = n_before.length();
+                if (l_before <= 1e-15) continue;
+
+                var new_p = old_p;
+                for (0..3) |k| {
+                    if (nc[k] == drop_c) new_p[k] = keep_pos;
+                }
+                const n_after = new_p[1].sub(new_p[0]).cross(new_p[2].sub(new_p[0]));
+                const l_after = n_after.length();
+                if (l_after <= 1e-14) {
+                    geom_ok = false;
+                    break;
+                }
+                if (n_before.scale(1.0 / l_before).dot(n_after.scale(1.0 / l_after)) < 0.70) {
+                    geom_ok = false;
+                    break;
+                }
+                const old_ar = triAspectRatio(old_p[0], old_p[1], old_p[2]);
+                const new_ar = triAspectRatio(new_p[0], new_p[1], new_p[2]);
+                if (new_ar > @max(AR_LIMIT, old_ar * 1.1)) {
+                    geom_ok = false;
+                    break;
+                }
+            }
+            if (!geom_ok) continue;
+
+            // Check keep_raw vertex matches canonical keep_c
+            const rep_target = if (pos_id[keep_raw] == keep_c) keep_raw else canon_rep.items[keep_c];
+
+            // Commit collapse drop_c -> keep_c across all incident triangles, locking 1-ring for pass safety
+            for (vert_tris[drop_c].items) |nt| {
+                const ni = [3]u32{
+                    out.indices.items[nt * 3 + 0],
+                    out.indices.items[nt * 3 + 1],
+                    out.indices.items[nt * 3 + 2],
+                };
+                const nc = [3]u32{ pos_id[ni[0]], pos_id[ni[1]], pos_id[ni[2]] };
+                inline for (nc) |vlock| vert_locked[vlock] = true;
+                if (nc[0] == keep_c or nc[1] == keep_c or nc[2] == keep_c) {
+                    tri_deleted[nt] = true;
+                } else {
+                    for (0..3) |k| {
+                        if (nc[k] == drop_c) {
+                            // Prefer matching normal vertex index at keep_c if one existed in collapsed pair, else rep_target
+                            out.indices.items[nt * 3 + k] = rep_target;
+                        }
+                    }
+                }
+            }
+            for (vert_tris[keep_c].items) |nt| {
+                const nc0 = pos_id[out.indices.items[nt * 3 + 0]];
+                const nc1 = pos_id[out.indices.items[nt * 3 + 1]];
+                const nc2 = pos_id[out.indices.items[nt * 3 + 2]];
+                vert_locked[nc0] = true;
+                vert_locked[nc1] = true;
+                vert_locked[nc2] = true;
+            }
+            vert_locked[drop_c] = true;
+            vert_locked[keep_c] = true;
+            collapsed_any = true;
+        }
+
+        if (!collapsed_any) break;
+
+        // Compact deleted triangles
+        var write_t: usize = 0;
+        for (0..tri_count) |t| {
+            if (tri_deleted[t]) continue;
+            const idx0 = out.indices.items[t * 3 + 0];
+            const idx1 = out.indices.items[t * 3 + 1];
+            const idx2 = out.indices.items[t * 3 + 2];
+            if (idx0 == idx1 or idx1 == idx2 or idx2 == idx0) continue;
+            if (write_t != t) {
+                out.indices.items[write_t * 3 + 0] = idx0;
+                out.indices.items[write_t * 3 + 1] = idx1;
+                out.indices.items[write_t * 3 + 2] = idx2;
+                if (t < out.triangle_to_topo_id.items.len) {
+                    out.triangle_to_topo_id.items[write_t] = out.triangle_to_topo_id.items[t];
+                }
+                if (t < out.triangle_curvatures.items.len) {
+                    out.triangle_curvatures.items[write_t] = out.triangle_curvatures.items[t];
+                }
+            }
+            write_t += 1;
+        }
+        out.indices.items.len = write_t * 3;
+        if (out.triangle_to_topo_id.items.len > write_t) out.triangle_to_topo_id.items.len = write_t;
+        if (out.triangle_curvatures.items.len > write_t) out.triangle_curvatures.items.len = write_t;
+    }
+
+    // Pass 5B: Constrained coplanar Delaunay min-angle / max-AR edge-flip refinement
+    for (0..4) |_| {
+        const tri_count = out.indices.items.len / 3;
+        if (tri_count < 2 or tri_count > max_tris) break;
+
+        const FlipAdj = struct { t0: usize, e0: u8, t1: usize = std.math.maxInt(usize), e1: u8 = 0, count: u8 = 1 };
+        var fmap = std.AutoHashMap(u64, FlipAdj).init(allocator);
+        defer fmap.deinit();
+        try fmap.ensureTotalCapacity(@intCast(@min(tri_count * 2, 400_000)));
+
+        for (0..tri_count) |t| {
+            const tv = [3]u32{
+                out.indices.items[t * 3 + 0],
+                out.indices.items[t * 3 + 1],
+                out.indices.items[t * 3 + 2],
+            };
+            if (tv[0] == tv[1] or tv[1] == tv[2] or tv[2] == tv[0]) continue;
+            for (0..3) |ei| {
+                const ek = makeUndirectedEdgeKey(tv[ei], tv[(ei + 1) % 3]);
+                const gop = try fmap.getOrPut(ek);
+                if (gop.found_existing) {
+                    if (gop.value_ptr.count == 1) {
+                        gop.value_ptr.t1 = t;
+                        gop.value_ptr.e1 = @intCast(ei);
+                    }
+                    gop.value_ptr.count +|= 1;
+                } else {
+                    gop.value_ptr.* = .{ .t0 = t, .e0 = @intCast(ei) };
+                }
+            }
+        }
+
+        const locked = try allocator.alloc(bool, tri_count);
+        defer allocator.free(locked);
+        @memset(locked, false);
+
+        var flipped = false;
+        var fit = fmap.iterator();
+        while (fit.next()) |entry| {
+            const adj = entry.value_ptr.*;
+            if (adj.count != 2 or locked[adj.t0] or locked[adj.t1]) continue;
+            if (adj.t0 < out.triangle_to_topo_id.items.len and adj.t1 < out.triangle_to_topo_id.items.len) {
+                if (!out.triangle_to_topo_id.items[adj.t0].eql(out.triangle_to_topo_id.items[adj.t1])) continue;
+            }
+            const tv0 = [3]u32{ out.indices.items[adj.t0 * 3 + 0], out.indices.items[adj.t0 * 3 + 1], out.indices.items[adj.t0 * 3 + 2] };
+            const tv1 = [3]u32{ out.indices.items[adj.t1 * 3 + 0], out.indices.items[adj.t1 * 3 + 1], out.indices.items[adj.t1 * 3 + 2] };
+            const u = tv0[adj.e0];
+            const v = tv0[(adj.e0 + 1) % 3];
+            const a = tv0[(adj.e0 + 2) % 3];
+            if (tv1[adj.e1] != v or tv1[(adj.e1 + 1) % 3] != u) continue;
+            const b = tv1[(adj.e1 + 2) % 3];
+            if (a == b or a == u or a == v or b == u or b == v) continue;
+            if (fmap.contains(makeUndirectedEdgeKey(a, b))) continue;
+
+            const pu = out.vertices.items[u];
+            const pv = out.vertices.items[v];
+            const pa = out.vertices.items[a];
+            const pb = out.vertices.items[b];
+
+            const max_ar_before = @max(triAspectRatio(pu, pv, pa), triAspectRatio(pv, pu, pb));
+            if (max_ar_before <= 4.0) continue;
+
+            const n0 = pv.sub(pu).cross(pa.sub(pu));
+            const n1 = pu.sub(pv).cross(pb.sub(pv));
+            const l0 = n0.length();
+            const l1 = n1.length();
+            if (!(l0 > 1e-14 and l1 > 1e-14) or (n0.dot(n1) / (l0 * l1)) < 0.995) continue;
+
+            const na = pb.sub(pa).cross(pv.sub(pa));
+            const nb = pa.sub(pb).cross(pu.sub(pb));
+            if (na.length() <= 1e-14 or nb.length() <= 1e-14) continue;
+            if (na.dot(n0) <= 0.0 or nb.dot(n0) <= 0.0) continue;
+
+            const max_ar_after = @max(triAspectRatio(pa, pb, pv), triAspectRatio(pb, pa, pu));
+            if (max_ar_after < max_ar_before * 0.85) {
+                out.indices.items[adj.t0 * 3 + 0] = a;
+                out.indices.items[adj.t0 * 3 + 1] = b;
+                out.indices.items[adj.t0 * 3 + 2] = v;
+                out.indices.items[adj.t1 * 3 + 0] = b;
+                out.indices.items[adj.t1 * 3 + 1] = a;
+                out.indices.items[adj.t1 * 3 + 2] = u;
+                locked[adj.t0] = true;
+                locked[adj.t1] = true;
+                flipped = true;
+            }
+        }
+        if (!flipped) break;
+    }
 }
 
 // ============================================================================
@@ -5586,7 +6363,12 @@ pub fn solid_boolean(
     // Rule 4: bits [63:62] == 0b01 for CSG Tree Node
     const handle: u64 = (@as(u64, 0b01) << 62) | @as(u64, id);
     csg_store.put(handle, node) catch return 0;
-    materializeCsgNode(memory.persistent_allocator, handle, node) catch {};
+    materializeCsgNode(memory.persistent_allocator, handle, node) catch |err| {
+        if (err == error.BooleanCoplanarOverlap or err == error.BooleanTangentContact) {
+            _ = csg_store.remove(handle);
+            return 0;
+        }
+    };
 
     return handle;
 }
@@ -5737,4 +6519,223 @@ test "BrepBvh signed distance matches brute-force linear B-Rep scan across probe
         const d_bvh = bvh.evalSignedDist(pt);
         try std.testing.expectApproxEqAbs(d_lin, d_bvh, 1e-12);
     }
+}
+
+test "Boolean seam short-edge collapse eliminates >20:1 needles while preserving Euler-Poincare invariants" {
+    const allocator = std.testing.allocator;
+
+    // Closed watertight unit cube [-5, 5]^3 built with extruded XY square
+    const sq = [_]ProfileEdgeSample2D{
+        .{ .u = -5.0, .v = -5.0, .curve_hash = 1 },
+        .{ .u = 5.0, .v = -5.0, .curve_hash = 2 },
+        .{ .u = 5.0, .v = 5.0, .curve_hash = 3 },
+        .{ .u = -5.0, .v = 5.0, .curve_hash = 4 },
+    };
+    const steps = [_]TrajectoryStep{
+        .{ .v = 0.0, .translation = Vec3d.init(0.0, 0.0, -5.0), .axis = Vec3d.init(0.0, 0.0, 1.0), .angle_rad = 0.0 },
+        .{ .v = 1.0, .translation = Vec3d.init(0.0, 0.0, 5.0), .axis = Vec3d.init(0.0, 0.0, 1.0), .angle_rad = 0.0 },
+    };
+    const h = try sweepProfileLoopsSE3(
+        allocator,
+        301,
+        302,
+        Vec3d.init(0.0, 0.0, 0.0),
+        Vec3d.init(1.0, 0.0, 0.0),
+        Vec3d.init(0.0, 1.0, 0.0),
+        .{ .wire_id = "outer", .is_hole = false, .points = &sq },
+        &[_]ProfileLoop2D{},
+        &steps,
+        true,
+    );
+    defer solid_free(h);
+
+    const brep = solid_brep_store.getPtr(h).?;
+    const orig_vol = brep.computeEnclosedVolume();
+    try std.testing.expectApproxEqAbs(@as(f64, 1000.0), orig_vol, 1e-3);
+
+    // Pick a top (+Z) face triangle (a, b, c) and split its planar edge (a, b) close to `a` (offset 0.05 on length 10 -> AR > 40!)
+    var split_t: ?usize = null;
+    for (0..brep.indices.items.len / 3) |t| {
+        const idx0 = brep.indices.items[t * 3 + 0];
+        const idx1 = brep.indices.items[t * 3 + 1];
+        const idx2 = brep.indices.items[t * 3 + 2];
+        const n = brep.vertices.items[idx1].sub(brep.vertices.items[idx0]).cross(brep.vertices.items[idx2].sub(brep.vertices.items[idx0])).normalize();
+        if (n.z > 0.99) {
+            split_t = t;
+            break;
+        }
+    }
+    const target_t = split_t.?;
+    const ia = brep.indices.items[target_t * 3 + 0];
+    const ib = brep.indices.items[target_t * 3 + 1];
+    const ic = brep.indices.items[target_t * 3 + 2];
+    const pa = brep.vertices.items[ia];
+    const pb = brep.vertices.items[ib];
+    const pc = brep.vertices.items[ic];
+    const pm = pa.add(pb.sub(pa).scale(0.004)); // very close to `pa` -> needle AR >> 20!
+
+    // Insert interior vertex m shifted slightly along in-face diagonal inside (a,b,c) so all 3 split sub-tris are strictly interior
+    const interior_m = pa.scale(0.992).add(pb.scale(0.004)).add(pc.scale(0.004));
+    _ = pm;
+    const im: u32 = @intCast(brep.vertices.items.len);
+    try brep.vertices.append(allocator, interior_m);
+    try brep.normals.append(allocator, Vec3d.init(0.0, 0.0, 1.0));
+    const tid_t = brep.triangle_to_topo_id.items[target_t];
+    const curv_t = brep.getCurvature(target_t);
+
+    // Replace target_t with (ia, ib, im) and append (ib, ic, im) and (ic, ia, im) — preserves V-E+F=2, introduces extreme needles!
+    brep.indices.items[target_t * 3 + 2] = im;
+    try brep.addTriangle(ib, ic, im, tid_t, curv_t);
+    try brep.addTriangle(ic, ia, im, tid_t, curv_t);
+
+    var pre_needles: usize = 0;
+    for (0..brep.indices.items.len / 3) |t| {
+        const p0 = brep.vertices.items[brep.indices.items[t * 3 + 0]];
+        const p1 = brep.vertices.items[brep.indices.items[t * 3 + 1]];
+        const p2 = brep.vertices.items[brep.indices.items[t * 3 + 2]];
+        if (triAspectRatio(p0, p1, p2) > 20.0) pre_needles += 1;
+    }
+    try std.testing.expect(pre_needles >= 2);
+
+    try collapseAndRetriangulateCsgSeams(brep, allocator);
+
+    var post_needles: usize = 0;
+    for (0..brep.indices.items.len / 3) |t| {
+        const p0 = brep.vertices.items[brep.indices.items[t * 3 + 0]];
+        const p1 = brep.vertices.items[brep.indices.items[t * 3 + 1]];
+        const p2 = brep.vertices.items[brep.indices.items[t * 3 + 2]];
+        if (triAspectRatio(p0, p1, p2) > 20.0) post_needles += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 0), post_needles);
+
+    var v_map = std.AutoHashMap(u64, u32).init(allocator);
+    defer v_map.deinit();
+    var e_map = std.AutoHashMap(u64, u32).init(allocator);
+    defer e_map.deinit();
+    var pids = try allocator.alloc(u32, brep.vertices.items.len);
+    defer allocator.free(pids);
+    var v_cnt: u32 = 0;
+    for (brep.vertices.items, 0..) |vp, vi| {
+        const pk = hashPosOnlyKey(vp);
+        const gop = try v_map.getOrPut(pk);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = v_cnt;
+            v_cnt += 1;
+        }
+        pids[vi] = gop.value_ptr.*;
+    }
+    // Check active vertices (excluding orphaned unreferenced vertices left by collapse)
+    var v_active = std.AutoHashMap(u32, void).init(allocator);
+    defer v_active.deinit();
+    const f_cnt = brep.indices.items.len / 3;
+    for (0..f_cnt) |t| {
+        const c = [3]u32{
+            pids[brep.indices.items[t * 3 + 0]],
+            pids[brep.indices.items[t * 3 + 1]],
+            pids[brep.indices.items[t * 3 + 2]],
+        };
+        inline for (c) |cv| try v_active.put(cv, {});
+        inline for ([3][2]u32{ .{ c[0], c[1] }, .{ c[1], c[2] }, .{ c[2], c[0] } }) |e| {
+            const ek = makeUndirectedEdgeKey(e[0], e[1]);
+            const gop = try e_map.getOrPut(ek);
+            if (gop.found_existing) gop.value_ptr.* += 1 else gop.value_ptr.* = 1;
+        }
+    }
+    var open_e: usize = 0;
+    var nm_e: usize = 0;
+    var it_inv = e_map.valueIterator();
+    while (it_inv.next()) |cnt| {
+        if (cnt.* == 1) open_e += 1 else if (cnt.* > 2) nm_e += 1;
+    }
+    const euler_chi: i64 = @as(i64, @intCast(v_active.count())) - @as(i64, @intCast(e_map.count())) + @as(i64, @intCast(f_cnt));
+    try std.testing.expectEqual(@as(usize, 0), open_e);
+    try std.testing.expectEqual(@as(usize, 0), nm_e);
+    try std.testing.expectEqual(@as(i64, 2), euler_chi);
+    try std.testing.expectApproxEqAbs(orig_vol, brep.computeEnclosedVolume(), 1e-4);
+}
+
+test "B-Rep degenerate contact guards classify coplanar overlap, tangent contact, and vertex touch" {
+    const allocator = std.testing.allocator;
+    const steps_z = [_]TrajectoryStep{
+        .{ .v = 0.0, .translation = Vec3d.init(0.0, 0.0, 0.0), .axis = Vec3d.init(0.0, 0.0, 1.0), .angle_rad = 0.0 },
+        .{ .v = 1.0, .translation = Vec3d.init(0.0, 0.0, 10.0), .axis = Vec3d.init(0.0, 0.0, 1.0), .angle_rad = 0.0 },
+    };
+
+    const box_a_pts = [_]ProfileEdgeSample2D{
+        .{ .u = 0.0, .v = 0.0, .curve_hash = 1 },
+        .{ .u = 10.0, .v = 0.0, .curve_hash = 2 },
+        .{ .u = 10.0, .v = 10.0, .curve_hash = 3 },
+        .{ .u = 0.0, .v = 10.0, .curve_hash = 4 },
+    };
+    const h_a = try sweepProfileLoopsSE3(
+        allocator, 401, 402,
+        Vec3d.init(0, 0, 0), Vec3d.init(1, 0, 0), Vec3d.init(0, 1, 0),
+        .{ .wire_id = "a", .is_hole = false, .points = &box_a_pts }, &[_]ProfileLoop2D{}, &steps_z, true,
+    );
+    defer solid_free(h_a);
+    const mesh_a = solid_brep_store.getPtr(h_a).?;
+
+    // 1. Face-to-face coplanar touching box: x in [10, 20], y in [0, 10], z in [0, 10]
+    const box_cop_pts = [_]ProfileEdgeSample2D{
+        .{ .u = 10.0, .v = 0.0, .curve_hash = 1 },
+        .{ .u = 20.0, .v = 0.0, .curve_hash = 2 },
+        .{ .u = 20.0, .v = 10.0, .curve_hash = 3 },
+        .{ .u = 10.0, .v = 10.0, .curve_hash = 4 },
+    };
+    const h_cop = try sweepProfileLoopsSE3(
+        allocator, 403, 404,
+        Vec3d.init(0, 0, 0), Vec3d.init(1, 0, 0), Vec3d.init(0, 1, 0),
+        .{ .wire_id = "cop", .is_hole = false, .points = &box_cop_pts }, &[_]ProfileLoop2D{}, &steps_z, true,
+    );
+    defer solid_free(h_cop);
+    try std.testing.expectEqual(DegenerateContactKind.coplanar_overlap, detectDegenerateBooleanContact(mesh_a, solid_brep_store.getPtr(h_cop).?, 0));
+    try std.testing.expectEqual(@as(u64, 0), solid_boolean(2, h_a, h_cop));
+    try std.testing.expectEqual(ERR_BOOLEAN_COPLANAR, last_brep_status);
+
+    // 2. Cylinder tangent to x = 10 plane: center (15, 5), radius 5 (vertex at theta=pi lies at exact (10, 5))
+    var cyl_pts: [32]ProfileEdgeSample2D = undefined;
+    for (0..32) |i| {
+        const th = (@as(f64, @floatFromInt(i)) / 32.0) * 2.0 * std.math.pi;
+        cyl_pts[i] = .{ .u = 15.0 + 5.0 * @cos(th), .v = 5.0 + 5.0 * @sin(th), .curve_hash = 5 };
+    }
+    const h_cyl = try sweepProfileLoopsSE3(
+        allocator, 405, 406,
+        Vec3d.init(0, 0, 0), Vec3d.init(1, 0, 0), Vec3d.init(0, 1, 0),
+        .{ .wire_id = "cyl", .is_hole = false, .points = &cyl_pts }, &[_]ProfileLoop2D{}, &steps_z, true,
+    );
+    defer solid_free(h_cyl);
+    try std.testing.expectEqual(DegenerateContactKind.tangent_contact, detectDegenerateBooleanContact(mesh_a, solid_brep_store.getPtr(h_cyl).?, 0));
+
+    // 3. Zero-thickness corner touch: box [10,20] x [10,20] x [10,20] touching only at (10, 10, 10)
+    const box_v_pts = [_]ProfileEdgeSample2D{
+        .{ .u = 10.0, .v = 10.0, .curve_hash = 1 },
+        .{ .u = 20.0, .v = 10.0, .curve_hash = 2 },
+        .{ .u = 20.0, .v = 20.0, .curve_hash = 3 },
+        .{ .u = 10.0, .v = 20.0, .curve_hash = 4 },
+    };
+    const steps_top = [_]TrajectoryStep{
+        .{ .v = 0.0, .translation = Vec3d.init(0.0, 0.0, 10.0), .axis = Vec3d.init(0.0, 0.0, 1.0), .angle_rad = 0.0 },
+        .{ .v = 1.0, .translation = Vec3d.init(0.0, 0.0, 20.0), .axis = Vec3d.init(0.0, 0.0, 1.0), .angle_rad = 0.0 },
+    };
+    const h_vtx = try sweepProfileLoopsSE3(
+        allocator, 407, 408,
+        Vec3d.init(0, 0, 0), Vec3d.init(1, 0, 0), Vec3d.init(0, 1, 0),
+        .{ .wire_id = "vtx", .is_hole = false, .points = &box_v_pts }, &[_]ProfileLoop2D{}, &steps_top, true,
+    );
+    defer solid_free(h_vtx);
+    try std.testing.expectEqual(DegenerateContactKind.vertex_touch, detectDegenerateBooleanContact(mesh_a, solid_brep_store.getPtr(h_vtx).?, 0));
+
+    // 4. Penetrating through-hole cylinder centered at (5, 5), radius 2 -> valid (.none)
+    var inner_pts: [24]ProfileEdgeSample2D = undefined;
+    for (0..24) |i| {
+        const th = (@as(f64, @floatFromInt(i)) / 24.0) * 2.0 * std.math.pi;
+        inner_pts[i] = .{ .u = 5.0 + 2.0 * @cos(th), .v = 5.0 + 2.0 * @sin(th), .curve_hash = 6 };
+    }
+    const h_pen = try sweepProfileLoopsSE3(
+        allocator, 409, 410,
+        Vec3d.init(0, 0, 0), Vec3d.init(1, 0, 0), Vec3d.init(0, 1, 0),
+        .{ .wire_id = "pen", .is_hole = false, .points = &inner_pts }, &[_]ProfileLoop2D{}, &steps_z, true,
+    );
+    defer solid_free(h_pen);
+    try std.testing.expectEqual(DegenerateContactKind.none, detectDegenerateBooleanContact(mesh_a, solid_brep_store.getPtr(h_pen).?, 1));
 }

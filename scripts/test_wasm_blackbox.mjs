@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 const wasmPath = './kernel-zig/zig-out/bin/cad_kernel.wasm';
 assert.ok(fs.existsSync(wasmPath), `Missing compiled WASM at ${wasmPath}`);
 
-const sharedMem = new WebAssembly.Memory({ initial: 128, maximum: 512, shared: true });
+const sharedMem = new WebAssembly.Memory({ initial: 128, maximum: 4096, shared: true });
 const wasmBytes = fs.readFileSync(wasmPath);
 
 let wasmModule;

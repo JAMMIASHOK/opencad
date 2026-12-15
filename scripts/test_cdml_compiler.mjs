@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 const wasmPath = './kernel-zig/zig-out/bin/cad_kernel.wasm';
 assert.ok(fs.existsSync(wasmPath), `Missing compiled WASM at ${wasmPath}`);
 
-const sharedMem = new WebAssembly.Memory({ initial: 128, maximum: 512, shared: true });
+const sharedMem = new WebAssembly.Memory({ initial: 128, maximum: 4096, shared: true });
 const wasmBytes = fs.readFileSync(wasmPath);
 
 const imports = {
@@ -232,7 +232,7 @@ const normativeDocXml = `<?xml version="1.0" encoding="UTF-8"?>
     <probe id="max_fillet_stress"
            type="face-max"
            target="solid_final"
-           face-predicate="abs(k_gauss) > 1e-6"
+           face-predicate="abs(k_mean) > 1e-6"
            quantity="field_scalar(0, x, y, z, 40.0)"/>
 
     <probe id="housing_volume"
@@ -316,7 +316,7 @@ const faceOffset = ctrlView.getUint32(0x18, true);
 
 assert.ok(vCount >= 4, `Expected at least 4 vertices, got ${vCount}`);
 assert.ok(triCount >= 4, `Expected at least 4 triangles, got ${triCount}`);
-assert.equal(posOffset, 0x0F0080);
+assert.ok(posOffset >= 0x0F0080 && posOffset === api.get_positions_ptr(), 'posOffset must point to inline or spillover positions buffer');
 assert.ok(faceOffset > posOffset);
 
 // Check 192-bit TopoId per triangle (24 bytes per triangle: 3 uint64 words)
@@ -324,14 +324,16 @@ const topoView = new BigUint64Array(sharedMem.buffer, faceOffset, triCount * 3);
 assert.equal(topoView.length, triCount * 3, 'Face IDs buffer must contain 3 u64 words per triangle');
 assert.ok(topoView[0] !== 0n, 'First triangle TopoId feature_hash must be non-zero');
 
-// Check exports
+// Check exports produced by <exports> in the CDML document
 const upperBits = ctrlView.getUint32(0x1C, true);
 const fullHandle = (BigInt(upperBits) << 32n) | BigInt(solidId);
 console.log('solidId:', solidId, 'upper:', upperBits, 'fullHandle:', '0x' + fullHandle.toString(16));
-const stepLen = api.solid_export_step(fullHandle);
-assert.ok(stepLen > 0, 'STEP export must not be empty');
-const stlLen = api.solid_export_stl(BigInt(solidId), 1);
-assert.ok(stlLen > 84, 'STL binary export must be > 84 bytes');
+const stepLen = api.get_step_len();
+assert.ok(stepLen > 0, 'STEP export from <step target="solid_flange"> must not be empty');
+const docStlLen = api.get_stl_len();
+assert.ok(docStlLen > 84, 'STL binary export from <stl target="solid_final"> must be > 84 bytes');
+const stlLen = api.solid_export_stl(fullHandle, 1);
+assert.ok(stlLen > 84, 'Direct STL binary export must be > 84 bytes');
 
 console.log(`[PASS] Test 1: CDML §14 evaluated cleanly. V: ${vCount}, Triangles: ${triCount}, TopoIds verified.`);
 
