@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<cdml version="1.0" units="mm" linear_tol="1e-7" angular_tol="1e-11">
+  <!-- S3: Swept circular profile (r=2 mm) along a 6-turn helical SE(3) path (R=12 mm, pitch=8 mm) -->
+  <defs>
+    <var id="coil_r"    value="12.0" unit="mm" min="6.0" max="30.0"/>
+    <var id="wire_r"    value="1.2"  unit="mm" min="0.5" max="3.8"/>
+    <var id="pitch"     value="8.0"  unit="mm" min="5.0" max="16.0"/>
+    <var id="turns"     value="6.0"  min="1.0" max="12.0"/>
+    <assert id="no_self_intersect" expr="ref(pitch) - 2.0 * ref(wire_r) - 0.1" error="Coil turns self-intersect"/>
+  </defs>
+
+  <body>
+    <chart id="ch_xz">
+      <vars>
+        <vec3 id="p0" x="0" y="0" z="0" fixed="true"/>
+        <vec3 id="e1" x="1" y="0" z="0" fixed="true"/>
+        <vec3 id="e2" x="0" y="0" z="1" fixed="true"/>
+      </vars>
+    </chart>
+
+    <sketch id="sk_wire" chart="ch_xz">
+      <wire id="w_wire" closed="true" role="outer">
+        <param-curve id="c_wire" param="t" domain="0 1"
+          u-expr="ref(coil_r) + ref(wire_r) * cos(2 * PI * t)"
+          v-expr="ref(wire_r) * sin(2 * PI * t)"/>
+      </wire>
+    </sketch>
+
+    <brep id="s3_coil">
+      <sweep id="sw_coil" sketch="sk_wire" cap-ends="true">
+        <trajectory>
+          <rotate axis="0 0 1" angle-expr="2 * PI * ref(turns) * v"/>
+          <translate x="0" y="0" z-expr="ref(pitch) * ref(turns) * v"/>
+        </trajectory>
+      </sweep>
+    </brep>
+
+    <probe id="vol" type="volume" target="s3_coil"/>
+  </body>
+  <exports>
+    <tessellate target="s3_coil" chord-tol="0.03" angle-tol="0.06"/>
+  </exports>
+</cdml>

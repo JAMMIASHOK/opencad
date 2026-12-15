@@ -22,6 +22,7 @@ const guideSidebar = [
     text: 'Deep-Dives',
     items: [
       { text: 'Mathematical Foundations', link: '/guide/math-foundations' },
+      { text: 'Peer-Kernel Benchmarks', link: '/guide/benchmarks' },
     ],
   },
   {

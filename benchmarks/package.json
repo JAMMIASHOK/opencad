@@ -1,0 +1,18 @@
+{
+  "name": "opencad-benchmarks",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Reproducible peer-kernel benchmark harness comparing OpenCAD against OpenCASCADE.js, Manifold, and OpenSCAD WASM",
+  "scripts": {
+    "bench:node": "node run-node.mjs",
+    "bench:browser": "node run-browser.mjs",
+    "bench:report": "node render-report.mjs",
+    "bench:all": "node run-node.mjs --runs 50 && node run-browser.mjs --runs 50 && node render-report.mjs"
+  },
+  "dependencies": {
+    "manifold-3d": "^4.0.0",
+    "opencascade.js": "^1.1.1",
+    "openscad-wasm-prebuilt": "^1.2.0"
+  }
+}

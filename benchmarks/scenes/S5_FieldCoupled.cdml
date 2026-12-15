@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<cdml version="1.0" units="mm" linear_tol="1e-7" angular_tol="1e-11">
+  <!-- S5: S2 L-bracket coupled with a spatially varying Field ABI v1 scalar thickness/stress field -->
+  <defs>
+    <var id="arm_w"    value="80.0" unit="mm" min="40.0" max="140.0"/>
+    <var id="arm_h"    value="50.0" unit="mm" min="30.0" max="100.0"/>
+    <var id="wall_t"   value="12.0" unit="mm" min="6.0"  max="20.0"/>
+    <var id="depth"    value="40.0" unit="mm" min="20.0" max="80.0"/>
+    <var id="fillet_r" value="3.0"  unit="mm" min="0.5"  max="5.0"/>
+
+    <field-slot id="thickness_field" slot="0"
+                semantic="stress"
+                grid-x="32" grid-y="20" grid-z="16"
+                default="0.0"/>
+  </defs>
+
+  <body>
+    <chart id="c_xy">
+      <vars>
+        <vec3 id="p0" x="0" y="0" z="0" fixed="true"/>
+        <vec3 id="e1" x="1" y="0" z="0" fixed="true"/>
+        <vec3 id="e2" x="0" y="1" z="0" fixed="false"/>
+      </vars>
+      <constraints>
+        <residual id="unit_e2"  expr="dot(e2, e2) - 1.0"/>
+        <residual id="ortho"    expr="dot(e1, e2)"/>
+        <residual id="planar_z" expr="dot(e2, vec3(0, 0, 1))"/>
+      </constraints>
+    </chart>
+
+    <sketch id="sk_l" chart="c_xy" max-iter="100">
+      <vars>
+        <point2d id="v0" u="0.0"  v="0.0" fixed="true"/>
+        <point2d id="v1" u="10.0" v="0.5"/>
+        <point2d id="v2" u="10.0" v="35.0"/>
+        <point2d id="v3" u="75.0" v="35.0"/>
+        <point2d id="v4" u="75.0" v="48.0"/>
+        <point2d id="v5" u="0.5"  v="48.0"/>
+      </vars>
+      <wire id="w_l" closed="true" role="outer">
+        <curve id="s0" degree="1" ctrl="v0 v1" weights="1 1" knots="0 0 1 1"/>
+        <curve id="s1" degree="1" ctrl="v1 v2" weights="1 1" knots="0 0 1 1"/>
+        <curve id="s2" degree="1" ctrl="v2 v3" weights="1 1" knots="0 0 1 1"/>
+        <curve id="s3" degree="1" ctrl="v3 v4" weights="1 1" knots="0 0 1 1"/>
+        <curve id="s4" degree="1" ctrl="v4 v5" weights="1 1" knots="0 0 1 1"/>
+        <curve id="s5" degree="1" ctrl="v5 v0" weights="1 1" knots="0 0 1 1"/>
+      </wire>
+      <constraints>
+        <residual id="bot_h" expr="v1.v - v0.v"/>
+        <residual id="w_bot" expr="v1.u - ref(wall_t)"/>
+        <residual id="in_v"  expr="v2.u - v1.u"/>
+        <residual id="in_h"  expr="v3.v - v2.v"/>
+        <residual id="h_top" expr="v4.u - ref(arm_w)"/>
+        <residual id="top_y" expr="v4.v - ref(arm_h)"/>
+        <residual id="y_arm" expr="v2.v - (ref(arm_h) - ref(wall_t))"/>
+        <residual id="rgt_v" expr="v3.u - v4.u"/>
+        <residual id="top_h" expr="v5.v - v4.v"/>
+        <residual id="lft_x" expr="v5.u - v0.u"/>
+      </constraints>
+    </sketch>
+
+    <brep id="l_carrier">
+      <sweep id="sw_l" sketch="sk_l" cap-ends="true">
+        <trajectory><translate x="0" y="0" z-expr="ref(depth) * v"/></trajectory>
+      </sweep>
+      <fillet id="f_vert" edge-predicate="abs(tz) > 0.999" radius-expr="ref(fillet_r)"/>
+    </brep>
+
+    <!-- Modulate wall skin with spatially varying scalar field bias around the L-bracket carrier -->
+    <implicit id="s5_field_bracket">
+      <domain xmin="-2" xmax="82" ymin="-2" ymax="52" zmin="-2" zmax="42" octree-depth="6" qef-reg="1e-4"/>
+      <def name="d_vert"  expr="r_intersect(r_intersect(-x, x - ref(wall_t)), r_intersect(-y, y - ref(arm_h)))"/>
+      <def name="d_horiz" expr="r_intersect(r_intersect(-x, x - ref(arm_w)), r_intersect((ref(arm_h) - ref(wall_t)) - y, y - ref(arm_h)))"/>
+      <def name="d_arm2d" expr="r_union(d_vert, d_horiz)"/>
+      <def name="d_z"     expr="r_intersect(-z, z - ref(depth))"/>
+      <def name="d_base"  expr="r_intersect(d_arm2d, d_z)"/>
+      <def name="f_mod"   expr="field_scalar(0, x, y, z, 0.0)"/>
+      <field expr="d_base - f_mod"/>
+    </implicit>
+
+    <probe id="mean_field" type="face-mean" target="s5_field_bracket" face-predicate="z >= -5.0" quantity="field_scalar(0, x, y, z, 0.0)"/>
+    <probe id="vol" type="volume" target="s5_field_bracket"/>
+  </body>
+  <exports>
+    <tessellate target="s5_field_bracket" chord-tol="0.05" angle-tol="0.1"/>
+  </exports>
+</cdml>

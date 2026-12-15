@@ -1,0 +1,211 @@
+{
+  "environment": "chromium",
+  "browserVersion": "156.0.8078.4",
+  "timestamp": "2026-12-15T14:48:18.481Z",
+  "gitSha": "12262e4",
+  "config": {
+    "targetRuns": 50,
+    "warmupRuns": 3,
+    "maxSceneSeconds": 30
+  },
+  "kernels": {
+    "opencad": {
+      "coldStart": {
+        "initMs": {
+          "n": 50,
+          "median": 16.902499999967404,
+          "p95": 53.75700000008796,
+          "min": 13,
+          "max": 213.49500000011176
+        },
+        "initMemoryMB": 8
+      },
+      "scenes": {
+        "S1_PrimBoolean": {
+          "unsupported": false,
+          "latencyMs": {
+            "n": 30,
+            "median": 1017.4299999999348,
+            "p95": 1034.215249999985,
+            "min": 1010.9449999998324,
+            "max": 1115.4399999999441
+          },
+          "peakMemoryMB": 65.13,
+          "vertexCount": 14703,
+          "triangleCount": 21032,
+          "measuredVolumeMm3": 78051.466,
+          "measuredAreaMm2": 19108.7545,
+          "volumeErrorPct": 0.04201613657143525,
+          "areaErrorPct": 0.0030326047412763658
+        },
+        "S2_ParamBracket": {
+          "unsupported": false,
+          "latencyMs": {
+            "n": 50,
+            "median": 154.64000000013039,
+            "p95": 157.84400000002933,
+            "min": 151.89500000001863,
+            "max": 171.64999999990687
+          },
+          "peakMemoryMB": 16.56,
+          "vertexCount": 3750,
+          "triangleCount": 4849,
+          "measuredVolumeMm3": 54023.4082,
+          "measuredAreaMm2": 13676.8145,
+          "volumeErrorPct": 0.1950698966457849,
+          "areaErrorPct": 0.2549304716195158
+        },
+        "S3_HelicalCoil": {
+          "unsupported": false,
+          "latencyMs": {
+            "n": 50,
+            "median": 11.43999999994412,
+            "p95": 13.445250000001398,
+            "min": 11.320000000065193,
+            "max": 14.599999999860302
+          },
+          "peakMemoryMB": 11.94,
+          "vertexCount": 4640,
+          "triangleCount": 9276,
+          "measuredVolumeMm3": 2011.2038,
+          "measuredAreaMm2": 3399.8577,
+          "volumeErrorPct": 1.7276395341852082,
+          "areaErrorPct": 1.14189613213889
+        },
+        "S4_ImplicitTPMS": {
+          "unsupported": false,
+          "latencyMs": {
+            "n": 50,
+            "median": 99.62750000006054,
+            "p95": 102.75850000011269,
+            "min": 98.82500000018626,
+            "max": 104.375
+          },
+          "peakMemoryMB": 20.75,
+          "vertexCount": 9300,
+          "triangleCount": 18788,
+          "measuredVolumeMm3": 5051.2026,
+          "measuredAreaMm2": 10759.6187,
+          "volumeErrorPct": 2.2757442482743384,
+          "areaErrorPct": 6.701854715786018
+        },
+        "S5_FieldCoupled": {
+          "unsupported": false,
+          "latencyMs": {
+            "n": 50,
+            "median": 301.18249999999534,
+            "p95": 304.9124999998719,
+            "min": 298.6549999997951,
+            "max": 318.39999999990687
+          },
+          "peakMemoryMB": 29.13,
+          "vertexCount": 16534,
+          "triangleCount": 33064,
+          "measuredVolumeMm3": 64058.2791,
+          "measuredAreaMm2": 13522.566,
+          "volumeErrorPct": 1.7851388704277629,
+          "areaErrorPct": 4.23796178676969
+        }
+      }
+    },
+    "manifold": {
+      "coldStart": {
+        "initMs": {
+          "n": 50,
+          "median": 10.190000000060536,
+          "p95": 16.91674999998649,
+          "min": 7.885000000009313,
+          "max": 41.27499999990687
+        },
+        "initMemoryMB": 16
+      },
+      "scenes": {
+        "S1_PrimBoolean": {
+          "unsupported": false,
+          "latencyMs": {
+            "n": 50,
+            "median": 51.66249999997672,
+            "p95": 54.22624999998369,
+            "min": 50.56999999983236,
+            "max": 65.2050000000745
+          },
+          "peakMemoryMB": 99.69,
+          "vertexCount": 2674,
+          "triangleCount": 5360,
+          "measuredVolumeMm3": 78070.5388,
+          "measuredAreaMm2": 19107.0714,
+          "volumeErrorPct": 0.017590185951223594,
+          "areaErrorPct": 0.011840403527824589
+        },
+        "S2_ParamBracket": {
+          "unsupported": false,
+          "latencyMs": {
+            "n": 50,
+            "median": 8.244999999995343,
+            "p95": 9.726999999966939,
+            "min": 7.949999999953434,
+            "max": 14.544999999925494
+          },
+          "peakMemoryMB": 16,
+          "vertexCount": 540,
+          "triangleCount": 1092,
+          "measuredVolumeMm3": 53921.8875,
+          "measuredAreaMm2": 13711.0874,
+          "volumeErrorPct": 0.006783467820162168,
+          "areaErrorPct": 0.004978178558043501
+        },
+        "S3_HelicalCoil": {
+          "unsupported": false,
+          "latencyMs": {
+            "n": 50,
+            "median": 10.760000000125729,
+            "p95": 12.236749999900347,
+            "min": 10.550000000046566,
+            "max": 14.025000000139698
+          },
+          "peakMemoryMB": 16,
+          "vertexCount": 4640,
+          "triangleCount": 9276,
+          "measuredVolumeMm3": 2019.7337,
+          "measuredAreaMm2": 3409.4746,
+          "volumeErrorPct": 1.3108474145155726,
+          "areaErrorPct": 0.8622652910264188
+        },
+        "S4_ImplicitTPMS": {
+          "unsupported": false,
+          "latencyMs": {
+            "n": 40,
+            "median": 745.3499999999767,
+            "p95": 775.1082500002113,
+            "min": 739.7550000001211,
+            "max": 784.5500000000466
+          },
+          "peakMemoryMB": 123.94,
+          "vertexCount": 99034,
+          "triangleCount": 198212,
+          "measuredVolumeMm3": 5133.8739,
+          "measuredAreaMm2": 10345.3103,
+          "volumeErrorPct": 0.6763253987195769,
+          "areaErrorPct": 2.593207482987428
+        },
+        "S5_FieldCoupled": {
+          "unsupported": true,
+          "reason": "No bidirectional shared-memory scalar field ABI"
+        }
+      }
+    },
+    "opencascade": {
+      "coldStart": {
+        "initMs": {
+          "n": 10,
+          "median": 304.23499999998603,
+          "p95": 446.0737500000163,
+          "min": 258.6450000000186,
+          "max": 457.1099999998696
+        },
+        "note": "WebAssembly.compileStreaming of opencascade.wasm.wasm"
+      },
+      "scenes": {}
+    }
+  }
+}

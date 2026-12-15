@@ -1,0 +1,85 @@
+name: Interop Validation & Peer Benchmarks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      benchmark_runs:
+        description: "Number of benchmark samples per cell"
+        required: false
+        default: "25"
+
+jobs:
+  interop-and-gates:
+    name: Kernel Gates, STL (trimesh/PrusaSlicer), FreeCAD STEP & Field ABI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: mlugg/setup-zig@v1
+        with:
+          version: 0.15.1
+
+      - name: Install Python, trimesh, PrusaSlicer, FreeCAD & Playwright deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends freecad prusa-slicer python3-pip
+          python3 -m pip install --no-cache-dir trimesh numpy
+
+      - name: Build @open-cad/core & run anti-cheat / manifoldness verification gates
+        run: |
+          npm --prefix packages/core-sdk ci
+          npm --prefix packages/core-sdk run build
+          ./scripts/verify_gates.sh phase4
+
+      - name: Validate Binary & ASCII STL exports (pure-Python + trimesh + PrusaSlicer)
+        run: python3 scripts/validate_stl_export.py --self-test
+
+      - name: Run FreeCAD AP214 STEP BRepCheck round-trip verification
+        run: python3 scripts/test_step_freecad.py
+
+      - name: Run closed-loop cantilever structural sizing (Field ABI v1 f64)
+        run: node examples/feascript-cantilever/run_cantilever_loop.mjs
+
+  benchmarks:
+    name: Reproducible Peer-Kernel Benchmarks (Node + Chromium)
+    runs-on: ubuntu-latest
+    needs: interop-and-gates
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install core SDK, Playwright Chromium & benchmark peer kernels
+        run: |
+          npm --prefix packages/core-sdk ci && npm --prefix packages/core-sdk run build
+          npm --prefix web-app ci
+          npx --prefix web-app playwright install --with-deps chromium
+          npm --prefix benchmarks ci || npm --prefix benchmarks install --no-audit --no-fund
+
+      - name: Run Node.js & Chromium peer-kernel benchmarks
+        env:
+          BENCH_RUNS: ${{ github.event.inputs.benchmark_runs || '10' }}
+        run: |
+          node benchmarks/run-node.mjs --runs "$BENCH_RUNS" --warmup 2 --max-scene-seconds 45
+          node benchmarks/run-browser.mjs --runs "$BENCH_RUNS" --warmup 2
+          node benchmarks/render-report.mjs --no-docs-sync
+
+      - name: Upload benchmark artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencad-benchmark-results
+          path: |
+            benchmarks/results/latest-node.json
+            benchmarks/results/latest-browser.json
+            benchmarks/results/latest.md
+          retention-days: 30

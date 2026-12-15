@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<cdml version="1.0" units="mm" linear_tol="1e-7" angular_tol="1e-11">
+  <!-- S4: Gyroid TPMS bounded inside a cylindrical shell (R=16 mm, H=32 mm, cell=16 mm, wall=1.6 mm) -->
+  <defs>
+    <var id="cyl_r"     value="16.0" unit="mm" min="8.0" max="40.0"/>
+    <var id="cyl_h"     value="32.0" unit="mm" min="16.0" max="64.0"/>
+    <var id="cell_size" value="16.0" unit="mm" min="8.0" max="32.0"/>
+    <var id="wall_t"    value="1.6"  unit="mm" min="0.8" max="4.0"/>
+  </defs>
+
+  <body>
+    <implicit id="s4_tpms">
+      <domain xmin="-ref(cyl_r) - 1" xmax="ref(cyl_r) + 1"
+              ymin="-ref(cyl_r) - 1" ymax="ref(cyl_r) + 1"
+              zmin="-0.5"            zmax="ref(cyl_h) + 0.5"
+              octree-depth="6" qef-reg="1e-4"/>
+      <def name="w"      expr="2 * PI / ref(cell_size)"/>
+      <def name="g"      expr="cos(w*x)*sin(w*y) + cos(w*y)*sin(w*z) + cos(w*z)*sin(w*x)"/>
+      <def name="d_gyr"  expr="abs_smooth(g, 1e-4) - (0.5 * w * ref(wall_t))"/>
+      <def name="d_cyl"  expr="sqrt(x^2 + y^2) - ref(cyl_r)"/>
+      <def name="d_z"    expr="r_intersect(-z, z - ref(cyl_h))"/>
+      <field expr="r_intersect(d_gyr, r_intersect(d_cyl, d_z))"/>
+    </implicit>
+
+    <probe id="vol" type="volume" target="s4_tpms"/>
+  </body>
+  <exports>
+    <tessellate target="s4_tpms" chord-tol="0.05" angle-tol="0.1"/>
+  </exports>
+</cdml>

@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<cdml version="1.0" units="mm" linear_tol="1e-7" angular_tol="1e-11">
+  <!-- S1: CSG union/difference of 12 analytical primitives (3 boxes, 7 cylinders, 1 sphere, 1 torus) -->
+  <body>
+    <chart id="c_xy">
+      <vars>
+        <vec3 id="p0" x="0" y="0" z="0" fixed="true"/>
+        <vec3 id="e1" x="1" y="0" z="0" fixed="true"/>
+        <vec3 id="e2" x="0" y="1" z="0" fixed="true"/>
+      </vars>
+    </chart>
+    <chart id="c_xz">
+      <vars>
+        <vec3 id="p0" x="0" y="0" z="0" fixed="true"/>
+        <vec3 id="e1" x="1" y="0" z="0" fixed="true"/>
+        <vec3 id="e2" x="0" y="0" z="1" fixed="true"/>
+      </vars>
+    </chart>
+
+    <!-- P1: Base box [-50,50] x [-30,30] x [0,12] -->
+    <sketch id="sk_p1" chart="c_xy">
+      <wire id="w_p1" closed="true" role="outer">
+        <polyline pts="-50 -30; 50 -30; 50 30; -50 30"/>
+      </wire>
+    </sketch>
+    <brep id="p1_base">
+      <sweep id="sw_p1" sketch="sk_p1" cap-ends="true">
+        <trajectory><translate x="0" y="0" z-expr="12 * v"/></trajectory>
+      </sweep>
+    </brep>
+
+    <!-- P2, P3: Cylinders R=10 at (-30,0) and (+30,0), z in [10, 20] -->
+    <sketch id="sk_c2" chart="c_xy">
+      <wire id="w_c2" closed="true" role="outer">
+        <param-curve id="pc_c2" param="t" domain="0 1" u-expr="-30 + 10 * cos(2 * PI * t)" v-expr="10 * sin(2 * PI * t)"/>
+      </wire>
+    </sketch>
+    <brep id="p2_cyl">
+      <sweep id="sw_c2" sketch="sk_c2" cap-ends="true">
+        <trajectory><translate x="0" y="0" z-expr="10 + 10 * v"/></trajectory>
+      </sweep>
+    </brep>
+
+    <sketch id="sk_c3" chart="c_xy">
+      <wire id="w_c3" closed="true" role="outer">
+        <param-curve id="pc_c3" param="t" domain="0 1" u-expr="30 + 10 * cos(2 * PI * t)" v-expr="10 * sin(2 * PI * t)"/>
+      </wire>
+    </sketch>
+    <brep id="p3_cyl">
+      <sweep id="sw_c3" sketch="sk_c3" cap-ends="true">
+        <trajectory><translate x="0" y="0" z-expr="10 + 10 * v"/></trajectory>
+      </sweep>
+    </brep>
+
+    <!-- P4, P5: Parallel rectangular ribs [-15,15] x [15,21] and [-21,-15], z in [10,18] -->
+    <sketch id="sk_p4" chart="c_xy">
+      <wire id="w_p4" closed="true" role="outer"><polyline pts="-15 15; 15 15; 15 21; -15 21"/></wire>
+    </sketch>
+    <brep id="p4_rib">
+      <sweep id="sw_p4" sketch="sk_p4" cap-ends="true">
+        <trajectory><translate x="0" y="0" z-expr="10 + 8 * v"/></trajectory>
+      </sweep>
+    </brep>
+
+    <sketch id="sk_p5" chart="c_xy">
+      <wire id="w_p5" closed="true" role="outer"><polyline pts="-15 -21; 15 -21; 15 -15; -15 -15"/></wire>
+    </sketch>
+    <brep id="p5_rib">
+      <sweep id="sw_p5" sketch="sk_p5" cap-ends="true">
+        <trajectory><translate x="0" y="0" z-expr="10 + 8 * v"/></trajectory>
+      </sweep>
+    </brep>
+
+    <!-- P6: Central sphere at (0,0,12), R=8 -->
+    <sketch id="sk_p6" chart="c_xz">
+      <vars>
+        <point2d id="np6" u="0" v="20" fixed="true"/>
+        <point2d id="sp6" u="0" v="4"  fixed="true"/>
+      </vars>
+      <wire id="w_p6" closed="true" role="outer">
+        <param-curve id="pc6" param="t" domain="0 1" u-expr="8 * cos(-PI/2 + PI * t)" v-expr="12 + 8 * sin(-PI/2 + PI * t)"/>
+        <line p0="np6" p1="sp6"/>
+      </wire>
+    </sketch>
+    <brep id="p6_sphere">
+      <solid_revolve sketch="sk_p6" axis_origin="vec3(0, 0, 0)" axis_direction="vec3(0, 0, 1)" angle="360.0"/>
+    </brep>
+
+    <!-- P7: Concentric torus around (0,0,12), R=11.5, r=2.5 -->
+    <sketch id="sk_p7" chart="c_xz">
+      <wire id="w_p7" closed="true" role="outer">
+        <param-curve id="pc7" param="t" domain="0 1" u-expr="11.5 + 2.5 * cos(2 * PI * t)" v-expr="12 + 2.5 * sin(2 * PI * t)"/>
+      </wire>
+    </sketch>
+    <brep id="p7_torus">
+      <solid_revolve sketch="sk_p7" axis_origin="vec3(0, 0, 0)" axis_direction="vec3(0, 0, 1)" angle="360.0"/>
+    </brep>
+
+    <!-- P8..P11: 4 through-holes at (+/-40, +/-20), R=4, z in [-1, 13] -->
+    <sketch id="sk_h8" chart="c_xy">
+      <wire id="w_h8" closed="true" role="outer"><param-curve id="pc_h8" param="t" domain="0 1" u-expr="-40 + 4 * cos(2 * PI * t)" v-expr="-20 + 4 * sin(2 * PI * t)"/></wire>
+    </sketch>
+    <brep id="p8_hole"><sweep id="sw_h8" sketch="sk_h8" cap-ends="true"><trajectory><translate x="0" y="0" z-expr="-1 + 14 * v"/></trajectory></sweep></brep>
+
+    <sketch id="sk_h9" chart="c_xy">
+      <wire id="w_h9" closed="true" role="outer"><param-curve id="pc_h9" param="t" domain="0 1" u-expr="40 + 4 * cos(2 * PI * t)" v-expr="-20 + 4 * sin(2 * PI * t)"/></wire>
+    </sketch>
+    <brep id="p9_hole"><sweep id="sw_h9" sketch="sk_h9" cap-ends="true"><trajectory><translate x="0" y="0" z-expr="-1 + 14 * v"/></trajectory></sweep></brep>
+
+    <sketch id="sk_h10" chart="c_xy">
+      <wire id="w_h10" closed="true" role="outer"><param-curve id="pc_h10" param="t" domain="0 1" u-expr="40 + 4 * cos(2 * PI * t)" v-expr="20 + 4 * sin(2 * PI * t)"/></wire>
+    </sketch>
+    <brep id="p10_hole"><sweep id="sw_h10" sketch="sk_h10" cap-ends="true"><trajectory><translate x="0" y="0" z-expr="-1 + 14 * v"/></trajectory></sweep></brep>
+
+    <sketch id="sk_h11" chart="c_xy">
+      <wire id="w_h11" closed="true" role="outer"><param-curve id="pc_h11" param="t" domain="0 1" u-expr="-40 + 4 * cos(2 * PI * t)" v-expr="20 + 4 * sin(2 * PI * t)"/></wire>
+    </sketch>
+    <brep id="p11_hole"><sweep id="sw_h11" sketch="sk_h11" cap-ends="true"><trajectory><translate x="0" y="0" z-expr="-1 + 14 * v"/></trajectory></sweep></brep>
+
+    <!-- P12: Bottom central blind pocket at (0,0), R=5, z in [-1, 6] -->
+    <sketch id="sk_h12" chart="c_xy">
+      <wire id="w_h12" closed="true" role="outer"><param-curve id="pc_h12" param="t" domain="0 1" u-expr="5 * cos(2 * PI * t)" v-expr="5 * sin(2 * PI * t)"/></wire>
+    </sketch>
+    <brep id="p12_pocket"><sweep id="sw_h12" sketch="sk_h12" cap-ends="true"><trajectory><translate x="0" y="0" z-expr="-1 + 7 * v"/></trajectory></sweep></brep>
+
+    <csg id="s1_solid">
+      <boolean id="u1"  op="union"    left="p1_base" right="p2_cyl"/>
+      <boolean id="u2"  op="union"    left="u1"      right="p3_cyl"/>
+      <boolean id="u3"  op="union"    left="u2"      right="p4_rib"/>
+      <boolean id="u4"  op="union"    left="u3"      right="p5_rib"/>
+      <boolean id="u5"  op="union"    left="u4"      right="p6_sphere"/>
+      <boolean id="u6"  op="union"    left="u5"      right="p7_torus"/>
+      <boolean id="d1"  op="subtract" left="u6"      right="p8_hole"/>
+      <boolean id="d2"  op="subtract" left="d1"      right="p9_hole"/>
+      <boolean id="d3"  op="subtract" left="d2"      right="p10_hole"/>
+      <boolean id="d4"  op="subtract" left="d3"      right="p11_hole"/>
+      <boolean id="d5"  op="subtract" left="d4"      right="p12_pocket"/>
+    </csg>
+
+    <probe id="vol" type="volume" target="s1_solid"/>
+  </body>
+  <exports>
+    <tessellate target="s1_solid" chord-tol="0.05" angle-tol="0.1"/>
+  </exports>
+</cdml>

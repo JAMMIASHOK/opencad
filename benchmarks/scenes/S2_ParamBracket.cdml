@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<cdml version="1.0" units="mm" linear_tol="1e-7" angular_tol="1e-11">
+  <!-- S2: Parametric L-bracket with Householder QR sketch constraints, 4 bolt holes, and vertical edge fillets -->
+  <defs>
+    <var id="arm_w"   value="80.0" unit="mm" min="40.0" max="140.0"/>
+    <var id="arm_h"   value="50.0" unit="mm" min="30.0" max="100.0"/>
+    <var id="wall_t"  value="12.0" unit="mm" min="6.0"  max="20.0"/>
+    <var id="depth"   value="40.0" unit="mm" min="20.0" max="80.0"/>
+    <var id="fillet_r" value="3.0" unit="mm" min="0.5"  max="5.0"/>
+    <var id="hole_r"  value="4.0"  unit="mm" min="2.0"  max="5.0"/>
+  </defs>
+
+  <body>
+    <chart id="c_xy">
+      <vars>
+        <vec3 id="p0" x="0" y="0" z="0" fixed="true"/>
+        <vec3 id="e1" x="1" y="0" z="0" fixed="true"/>
+        <vec3 id="e2" x="0" y="1" z="0" fixed="false"/>
+      </vars>
+      <constraints>
+        <residual id="unit_e2"  expr="dot(e2, e2) - 1.0"/>
+        <residual id="ortho"    expr="dot(e1, e2)"/>
+        <residual id="planar_z" expr="dot(e2, vec3(0, 0, 1))"/>
+      </constraints>
+    </chart>
+
+    <!-- L-profile solved via Householder QR constraints from rough initial seeds -->
+    <sketch id="sk_l" chart="c_xy" max-iter="100">
+      <vars>
+        <point2d id="v0" u="0.0"  v="0.0" fixed="true"/>
+        <point2d id="v1" u="10.0" v="0.5"/>
+        <point2d id="v2" u="10.0" v="35.0"/>
+        <point2d id="v3" u="75.0" v="35.0"/>
+        <point2d id="v4" u="75.0" v="48.0"/>
+        <point2d id="v5" u="0.5"  v="48.0"/>
+      </vars>
+      <wire id="w_l" closed="true" role="outer">
+        <curve id="s0" degree="1" ctrl="v0 v1" weights="1 1" knots="0 0 1 1"/>
+        <curve id="s1" degree="1" ctrl="v1 v2" weights="1 1" knots="0 0 1 1"/>
+        <curve id="s2" degree="1" ctrl="v2 v3" weights="1 1" knots="0 0 1 1"/>
+        <curve id="s3" degree="1" ctrl="v3 v4" weights="1 1" knots="0 0 1 1"/>
+        <curve id="s4" degree="1" ctrl="v4 v5" weights="1 1" knots="0 0 1 1"/>
+        <curve id="s5" degree="1" ctrl="v5 v0" weights="1 1" knots="0 0 1 1"/>
+      </wire>
+      <constraints>
+        <residual id="bot_h" expr="v1.v - v0.v"/>
+        <residual id="w_bot" expr="v1.u - ref(wall_t)"/>
+        <residual id="in_v"  expr="v2.u - v1.u"/>
+        <residual id="in_h"  expr="v3.v - v2.v"/>
+        <residual id="h_top" expr="v4.u - ref(arm_w)"/>
+        <residual id="top_y" expr="v4.v - ref(arm_h)"/>
+        <residual id="y_arm" expr="v2.v - (ref(arm_h) - ref(wall_t))"/>
+        <residual id="rgt_v" expr="v3.u - v4.u"/>
+        <residual id="top_h" expr="v5.v - v4.v"/>
+        <residual id="lft_x" expr="v5.u - v0.u"/>
+      </constraints>
+    </sketch>
+
+    <brep id="l_body">
+      <sweep id="sw_l" sketch="sk_l" cap-ends="true">
+        <trajectory><translate x="0" y="0" z-expr="ref(depth) * v"/></trajectory>
+      </sweep>
+      <fillet id="f_vert" edge-predicate="abs(tz) > 0.999" radius-expr="ref(fillet_r)"/>
+    </brep>
+
+    <!-- 4 bolt holes (2 along Y through top arm, 2 along X through vertical arm) -->
+    <chart id="c_xz_h">
+      <vars>
+        <vec3 id="p0" x="0" y="36" z="0" fixed="true"/>
+        <vec3 id="e1" x="1" y="0" z="0" fixed="true"/>
+        <vec3 id="e2" x="0" y="0" z="1" fixed="true"/>
+      </vars>
+    </chart>
+    <sketch id="sk_h1" chart="c_xz_h">
+      <wire id="wh1" closed="true" role="outer">
+        <param-curve id="ph1" param="t" domain="0 1" u-expr="36 + ref(hole_r)*cos(2*PI*t)" v-expr="20 + ref(hole_r)*sin(2*PI*t)"/>
+      </wire>
+    </sketch>
+    <brep id="b_h1">
+      <sweep id="swh1" sketch="sk_h1" cap-ends="true"><trajectory><translate x="0" y-expr="16 * v" z="0"/></trajectory></sweep>
+    </brep>
+
+    <sketch id="sk_h2" chart="c_xz_h">
+      <wire id="wh2" closed="true" role="outer">
+        <param-curve id="ph2" param="t" domain="0 1" u-expr="62 + ref(hole_r)*cos(2*PI*t)" v-expr="20 + ref(hole_r)*sin(2*PI*t)"/>
+      </wire>
+    </sketch>
+    <brep id="b_h2">
+      <sweep id="swh2" sketch="sk_h2" cap-ends="true"><trajectory><translate x="0" y-expr="16 * v" z="0"/></trajectory></sweep>
+    </brep>
+
+    <chart id="c_yz_h">
+      <vars>
+        <vec3 id="p0" x="-2" y="0" z="0" fixed="true"/>
+        <vec3 id="e1" x="0" y="1" z="0" fixed="true"/>
+        <vec3 id="e2" x="0" y="0" z="1" fixed="true"/>
+      </vars>
+    </chart>
+    <sketch id="sk_h3" chart="c_yz_h">
+      <wire id="wh3" closed="true" role="outer">
+        <param-curve id="ph3" param="t" domain="0 1" u-expr="14 + ref(hole_r)*cos(2*PI*t)" v-expr="12 + ref(hole_r)*sin(2*PI*t)"/>
+      </wire>
+    </sketch>
+    <brep id="b_h3">
+      <sweep id="swh3" sketch="sk_h3" cap-ends="true"><trajectory><translate x-expr="16 * v" y="0" z="0"/></trajectory></sweep>
+    </brep>
+
+    <sketch id="sk_h4" chart="c_yz_h">
+      <wire id="wh4" closed="true" role="outer">
+        <param-curve id="ph4" param="t" domain="0 1" u-expr="28 + ref(hole_r)*cos(2*PI*t)" v-expr="28 + ref(hole_r)*sin(2*PI*t)"/>
+      </wire>
+    </sketch>
+    <brep id="b_h4">
+      <sweep id="swh4" sketch="sk_h4" cap-ends="true"><trajectory><translate x-expr="16 * v" y="0" z="0"/></trajectory></sweep>
+    </brep>
+
+    <csg id="s2_bracket">
+      <boolean id="c1" op="subtract" left="l_body" right="b_h1"/>
+      <boolean id="c2" op="subtract" left="c1"     right="b_h2"/>
+      <boolean id="c3" op="subtract" left="c2"     right="b_h3"/>
+      <boolean id="c4" op="subtract" left="c3"     right="b_h4"/>
+    </csg>
+
+    <probe id="vol" type="volume" target="s2_bracket"/>
+  </body>
+  <exports>
+    <tessellate target="s2_bracket" chord-tol="0.04" angle-tol="0.08"/>
+  </exports>
+</cdml>

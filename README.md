@@ -7,8 +7,8 @@
 [![Docs Portal](https://img.shields.io/badge/Docs_Portal-hassaanmaqsood.github.io%2Fopencad-0A50A8?style=for-the-badge)](https://hassaanmaqsood.github.io/opencad/)
 [![FEAScript Loop Demo](https://img.shields.io/badge/FEAScript_FEM_Loop-Live_Demo-18181B?style=for-the-badge)](https://hassaanmaqsood.github.io/opencad/feascript-demo.html)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-green.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Zig Tests](https://img.shields.io/badge/Zig_Unit_Tests-205%2F205_Passed-brightgreen.svg)](./kernel-zig)
-[![Verification Gates](https://img.shields.io/badge/Verification_Gates-All_9_Passed-success.svg)](./scripts/verify_gates.sh)
+[![Zig Tests](https://img.shields.io/badge/Zig_Unit_Tests-195%2F195_Passed-brightgreen.svg)](./kernel-zig)
+[![Verification Gates](https://img.shields.io/badge/Verification_Gates-All_10_Passed-success.svg)](./scripts/verify_gates.sh)
 
 ---
 
@@ -33,6 +33,23 @@ OpenCAD is in active development. Core operations pass verification tests, but s
 
 6. **Embedded Edge SDK (`packages/edge-sdk` / `opencad-edge`):**
    An experimental zero-heap C99/C++17 extraction (`float` precision, coarse fixed-grid Surface Nets, zero CDML requirement) for microcontrollers such as ESP32, AVR, RISC-V, RP2040, and STM32. It omits NURBS, the 2D QR constraint solver, and STEP export, and APIs/profile defaults may change before version 2.0.
+
+---
+
+<!-- BENCHMARKS:START -->
+### Reproducible Peer-Kernel Benchmarks (`12262e4`)
+
+> Full methodology, Chromium streaming numbers, and per-scene error breakdown: [Benchmarks Guide](./docs/guide/benchmarks.md) · Harness: [`benchmarks/`](./benchmarks/README.md)
+
+| Engine | Footprint WASM Raw / Brotli (KB) | Node Cold-Start (ms) | S1 PrimBoolean (ms / MB) | S2 ParamBracket (ms / MB) | S3 HelicalCoil (ms / MB) | S4 ImplicitTPMS (ms) | S5 FieldCoupled (ms) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **OpenCAD (Zig/WASM)** | 1522 / 377 | 16.13 / 29.91 | 3158.4 / 4225.9 (n=10) (65.13 MB) | 338.5 / 509.6 (16.56 MB) | 18.53 / 26.13 (11.94 MB) | 189.9 / 492.6 | 452.7 / 504.1 |
+| **Manifold (C++/WASM)** | 588 / 194 | 9.43 / 18.16 | 85.92 / 104.0 (99.69 MB) | 15.45 / 17.58 (16 MB) | 16.94 / 17.66 (16 MB) | 950.2 / 1058.7 (n=31) | N/A |
+| **OpenCASCADE.js (OCCT/WASM)** | 64320 / 11011 | 1863.7 / 35794.3 (n=6) | 1953.4 / 2146.0 (n=16) (64 MB) | 984.9 / 1061.8 (n=31) (64 MB) | 16593.7 / 16726.2 (n=2) (132.75 MB) | N/A | N/A |
+| **OpenSCAD WASM** | 10812 / 2989 | 202.8 / 1966.8 | 689.9 / 1343.8 (n=27) (16 MB) | 217.5 / 2702.7 (n=32) (16 MB) | 1979.3 / 4130.2 (n=11) (16 MB) | N/A | N/A |
+
+*Chromium `WebAssembly.instantiateStreaming` cold-start (OpenCAD): **16.90 ms** median / **53.76 ms** p95 (n=50).*
+<!-- BENCHMARKS:END -->
 
 ---
 

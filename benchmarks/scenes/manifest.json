@@ -1,0 +1,61 @@
+{
+  "version": "1.0.0",
+  "units": "mm",
+  "scenes": [
+    {
+      "id": "S1_PrimBoolean",
+      "name": "S1: 12-Primitive CSG Boolean",
+      "description": "Union and difference of 12 analytical primitives (3 boxes, 7 cylinders, 1 sphere, 1 torus)",
+      "cdml": "S1_PrimBoolean.cdml",
+      "analytical": {
+        "volume_mm3": 78084.274,
+        "surface_area_mm2": 19109.334,
+        "method": "closed-form CSG decomposition (plate 100x60x12 + 2 cyl R=10 h=8 + 2 ribs 30x6x6 + upper hemi R=8 + upper half-torus R=11.5 r=2.5 - 4 holes R=4 h=12 - blind pocket R=5 h=6)"
+      }
+    },
+    {
+      "id": "S2_ParamBracket",
+      "name": "S2: Parametric Bracket + Fillets + QR Sketch",
+      "description": "80x50x40 mm L-bracket (12 mm wall) with Householder QR sketch constraints, 3 mm vertical fillets, and 4 R=4 mm bolt holes",
+      "cdml": "S2_ParamBracket.cdml",
+      "analytical": {
+        "volume_mm3": 53918.23,
+        "surface_area_mm2": 13711.77,
+        "method": "closed-form L-extrusion with 5 convex + 1 concave r=3 mm fillets minus 4x R=4 mm through-holes"
+      }
+    },
+    {
+      "id": "S3_HelicalCoil",
+      "name": "S3: 6-Turn Helical SE(3) Coil",
+      "description": "Circular cross-section (r=1.2 mm) swept along 6-turn helical path (R=12 mm, pitch=8 mm, H=48 mm)",
+      "cdml": "S3_HelicalCoil.cdml",
+      "analytical": {
+        "volume_mm3": 2046.561,
+        "surface_area_mm2": 3439.129,
+        "method": "Pappus centroid formula V = 2*pi^2*N*R*r^2; A = 2*pi*r*N*hypot(2*pi*R, pitch) + 2*pi*r^2"
+      }
+    },
+    {
+      "id": "S4_ImplicitTPMS",
+      "name": "S4: Gyroid TPMS in Cylindrical Shell",
+      "description": "Gyroid triply periodic minimal surface (cell=16 mm, wall=1.6 mm) clipped to cylinder (R=16 mm, H=32 mm)",
+      "cdml": "S4_ImplicitTPMS.cdml",
+      "analytical": {
+        "volume_mm3": 5168.832,
+        "surface_area_mm2": 10083.816,
+        "method": "160^3 3D voxel midpoint & coarea quadrature over [-16,16]^2 x [0,32]"
+      }
+    },
+    {
+      "id": "S5_FieldCoupled",
+      "name": "S5: Field-Coupled Bracket (0x1F0000)",
+      "description": "S2 L-bracket carrier modulated by spatially varying 32x20x16 scalar field f(x)=0.4+0.6*clamp(x/80,0,1) via Field ABI v1",
+      "cdml": "S5_FieldCoupled.cdml",
+      "analytical": {
+        "volume_mm3": 65222.593,
+        "surface_area_mm2": 14121.009,
+        "method": "piecewise continuous integral over f(x) = 0.4 + 0.6*clamp(x/80,0,1) mm skin offset"
+      }
+    }
+  ]
+}
