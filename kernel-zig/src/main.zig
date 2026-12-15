@@ -57,6 +57,7 @@ pub const se3 = @import("solver/se3.zig");
 pub const IoMod = @import("io/mod.zig");
 pub const HlrMod = @import("hlr/mod.zig");
 pub const HlrRaster = @import("hlr/raster.zig");
+pub const HlrSection = @import("hlr/section.zig");
 pub const ImportMod = @import("import/mod.zig");
 pub const ImplicitMod = @import("implicit/mod.zig");
 pub const memory_map = @import("memory_map.zig");
@@ -135,12 +136,7 @@ pub export fn cad_kernel_deinit() CadStatus {
     wasm_step_export_buf = .empty;
     wasm_stl_export_buf.deinit(alloc);
     wasm_stl_export_buf = .empty;
-    if (wasm_hlr_buf) |old| {
-        memory.persistent_allocator.free(old);
-        wasm_hlr_buf = null;
-    }
-    wasm_part_edges_buf.deinit(memory.persistent_allocator);
-    wasm_part_edges_buf = .empty;
+    hlr_free_buffers();
     cached_hlr_segs.deinit(alloc);
     cached_hlr_segs = .empty;
     cached_hlr_pts.deinit(alloc);
@@ -1771,9 +1767,123 @@ pub export fn cad_hlr_section_view(
     params: ?*const c_abi.CadDrawingViewParams,
     out_view: ?*c_abi.CadDrawingView,
 ) CadStatus {
-    _ = plane_point;
-    _ = plane_normal;
-    return cad_hlr_project_view(solid, params, out_view);
+    const out = out_view orelse return .InvalidArguments;
+    const alloc = memory.getAllocator();
+    const origin = if (plane_point) |pt| pt.* else [3]f64{ 0.0, 0.0, 0.0 };
+    const normal = if (plane_normal) |nm| nm.* else [3]f64{ 0.0, 0.0, 1.0 };
+    const include_bg = if (params) |p| p.include_hidden_lines else true;
+
+    cached_hlr_segs.clearRetainingCapacity();
+    cached_hlr_pts.clearRetainingCapacity();
+    if (cached_c_drawing_curves) |curves| {
+        alloc.free(curves);
+        cached_c_drawing_curves = null;
+    }
+
+    if (solid != 0 and solid != tess_export.active_tess_solid_h) {
+        tess_export.solid_tessellate(solid, config.default_chord_tol_mm, config.default_angle_tol_rad);
+    }
+
+    const pos_ptr = get_positions_ptr() orelse {
+        out.curves = null;
+        out.curve_count = 0;
+        out.view_bbox = .{ 0, 0, 0, 0 };
+        out.section_cut_area = 0.0;
+        return .Ok;
+    };
+    const pos_len = get_positions_len();
+    const idx_ptr = get_indices_ptr() orelse {
+        out.curves = null;
+        out.curve_count = 0;
+        out.view_bbox = .{ 0, 0, 0, 0 };
+        out.section_cut_area = 0.0;
+        return .Ok;
+    };
+    const idx_len = get_indices_len();
+
+    var sec = HlrSection.computeSectionSlice(
+        alloc,
+        pos_ptr[0..pos_len],
+        idx_ptr[0..idx_len],
+        origin,
+        normal,
+        2.0,
+        45.0,
+        include_bg,
+    ) catch return .OutOfMemory;
+    defer sec.deinit(alloc);
+
+    var minx: f64 = 1e300;
+    var maxx: f64 = -1e300;
+    var miny: f64 = 1e300;
+    var maxy: f64 = -1e300;
+    var signed_area2: f64 = 0.0;
+
+    const total_curves = sec.background.items.len + sec.hatch.items.len + sec.outline.items.len;
+    if (total_curves > 0) {
+        cached_hlr_pts.ensureTotalCapacity(alloc, total_curves * 4) catch return .OutOfMemory;
+        const c_curves = alloc.alloc(c_abi.CadDrawingCurve, total_curves) catch return .OutOfMemory;
+        var ci: usize = 0;
+
+        const appendCurve = struct {
+            fn push(
+                a: std.mem.Allocator,
+                pts: *std.ArrayList(f32),
+                curves_out: []c_abi.CadDrawingCurve,
+                idx_ref: *usize,
+                vis: c_abi.CadCurveVisibility,
+                ax: f64,
+                ay: f64,
+                bx: f64,
+                by: f64,
+                mnx: *f64,
+                mxx: *f64,
+                mny: *f64,
+                mxy: *f64,
+            ) !void {
+                const base_idx = pts.items.len;
+                try pts.appendSlice(a, &[_]f32{
+                    @floatCast(ax), @floatCast(ay), @floatCast(bx), @floatCast(by),
+                });
+                mnx.* = @min(mnx.*, @min(ax, bx));
+                mxx.* = @max(mxx.*, @max(ax, bx));
+                mny.* = @min(mny.*, @min(ay, by));
+                mxy.* = @max(mxy.*, @max(ay, by));
+                curves_out[idx_ref.*] = .{
+                    .visibility = vis,
+                    .points_2d = pts.items.ptr + base_idx,
+                    .point_count = 2,
+                    .source_topo_id = .{ .raw = 0 },
+                };
+                idx_ref.* += 1;
+            }
+        }.push;
+
+        for (sec.background.items) |s| {
+            appendCurve(alloc, &cached_hlr_pts, c_curves, &ci, .Hidden, s.ax, s.ay, s.bx, s.by, &minx, &maxx, &miny, &maxy) catch return .OutOfMemory;
+        }
+        for (sec.hatch.items) |s| {
+            appendCurve(alloc, &cached_hlr_pts, c_curves, &ci, .Hatch, s.u0, s.v0, s.u1, s.v1, &minx, &maxx, &miny, &maxy) catch return .OutOfMemory;
+        }
+        for (sec.outline.items) |s| {
+            signed_area2 += (s.u0 * s.v1 - s.u1 * s.v0);
+            appendCurve(alloc, &cached_hlr_pts, c_curves, &ci, .Visible, s.u0, s.v0, s.u1, s.v1, &minx, &maxx, &miny, &maxy) catch return .OutOfMemory;
+        }
+        cached_c_drawing_curves = c_curves;
+        out.curves = c_curves.ptr;
+        out.curve_count = @intCast(ci);
+    } else {
+        out.curves = null;
+        out.curve_count = 0;
+        minx = 0;
+        maxx = 0;
+        miny = 0;
+        maxy = 0;
+    }
+
+    out.view_bbox = .{ minx, miny, maxx, maxy };
+    out.section_cut_area = @abs(0.5 * signed_area2);
+    return .Ok;
 }
 
 pub export fn cad_hlr_auxiliary_view(
@@ -2123,6 +2233,54 @@ test "Milestone 1B+1C: CDML v1.1 ergonomics (XY chart, polyline, gt assert) + a3
     try std.testing.expectEqual(@as(u32, 0), hlr_render_active_image(3, 128, 96, 1, 0, 0));
     const bmp_bytes = get_render_ptr().?[0..get_render_len()];
     try std.testing.expect(bmp_bytes.len == 54 + 128 * 96 * 3 and bmp_bytes[0] == 'B' and bmp_bytes[1] == 'M');
+    hlr_free_buffers();
+}
+
+test "Section View: CDML <section-view> parsing, exact plane slicer, cross-hatched SVG/DXF, and 2D SDF slice" {
+    _ = HlrSection;
+    _ = cad_kernel_init();
+    defer _ = cad_kernel_deinit();
+    _ = kernel_init();
+
+    const sec_cdml =
+        \\<?xml version="1.0" encoding="UTF-8"?>
+        \\<cdml version="1.0" units="mm">
+        \\  <defs>
+        \\    <var id="cyl_rad" value="10.0" min="4" max="20"/>
+        \\  </defs>
+        \\  <body>
+        \\    <implicit id="cyl_imp">
+        \\      <domain xmin="-12" xmax="12" ymin="-12" ymax="12" zmin="-6" zmax="6" octree-depth="4"/>
+        \\      <field expr="max(sqrt(x^2 + y^2 + 1e-6) - ref(cyl_rad), abs(z) - 5.0)"/>
+        \\    </implicit>
+        \\  </body>
+        \\  <exports>
+        \\    <tessellate target="cyl_imp" chord-tol="0.05" angle-tol="0.1"/>
+        \\    <section-view id="mid_cut" target="cyl_imp" plane="XY" offset="0.0" hatch-spacing="2.0" hatch-angle="45" background="true"/>
+        \\  </exports>
+        \\</cdml>
+    ;
+    try std.testing.expectEqual(@as(u32, 0), cdml_eval_document(sec_cdml.ptr, sec_cdml.len));
+    try std.testing.expectEqual(@as(u32, 1), cdml_get_section_view_count());
+    const sv_json = cdml_get_section_view_json_ptr().?[0..cdml_get_section_view_json_len()];
+    try std.testing.expect(std.mem.indexOf(u8, sv_json, "\"id\":\"mid_cut\"") != null);
+
+    try std.testing.expectEqual(@as(u32, 0), section_slice_active_svg(0, 0, 0, 0, 0, 1, 2.0, 45.0, 1, 0, 0));
+    const sec_svg = get_hlr_ptr().?[0..get_hlr_len()];
+    try std.testing.expect(std.mem.indexOf(u8, sec_svg, "id=\"section-outline\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sec_svg, "id=\"section-hatch\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sec_svg, "<line") != null);
+
+    try std.testing.expectEqual(@as(u32, 0), section_slice_active_dxf(0, 0, 0, 0, 0, 1, 2.0, 45.0, 1));
+    const sec_dxf = get_hlr_ptr().?[0..get_hlr_len()];
+    try std.testing.expect(std.mem.indexOf(u8, sec_dxf, "SECTION_OUTLINE") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sec_dxf, "SECTION_HATCH") != null);
+
+    const grid_count = section_eval_sdf_slice(0, 0, 0, 0, 0, 1, 14.0, 14.0, 21);
+    try std.testing.expectEqual(@as(usize, 4 + 21 * 21), grid_count);
+    const gptr = get_sdf_slice_ptr().?;
+    try std.testing.expect(gptr[4 + 10 * 21 + 10] < -4.0);
+    try std.testing.expect(gptr[4 + 0 * 21 + 0] > 4.0);
     hlr_free_buffers();
 }
 
@@ -2632,6 +2790,7 @@ pub export fn cdml_register_asset(path_ptr: [*]const u8, path_len: usize, bytes_
 }
 
 pub export fn cdml_eval_document(xml_ptr: [*]const u8, xml_len: usize) u32 {
+    freeSdfSliceBuffer();
     return cdml.cdml_eval_document(xml_ptr, xml_len);
 }
 
@@ -2643,6 +2802,18 @@ pub export fn cdml_get_probe_value(id_ptr: [*]const u8, id_len: usize, out_f64_p
     return cdml.cdml_get_probe_value(id_ptr, id_len, out_f64_ptr);
 }
 
+pub export fn cdml_get_section_view_count() u32 {
+    return cdml.cdml_get_section_view_count();
+}
+
+pub export fn cdml_get_section_view_json_ptr() ?[*]const u8 {
+    return cdml.cdml_get_section_view_json_ptr();
+}
+
+pub export fn cdml_get_section_view_json_len() usize {
+    return cdml.cdml_get_section_view_json_len();
+}
+
 // ============================================================================
 // a3drlib Analytical HLR, SVG/DXF Vector Export & 3D Part-Edge Exports
 // ============================================================================
@@ -2650,6 +2821,15 @@ pub export fn cdml_get_probe_value(id_ptr: [*]const u8, id_len: usize, out_f64_p
 var wasm_hlr_buf: ?[]u8 = null;
 var wasm_render_buf: ?[]u8 = null;
 var wasm_part_edges_buf: std.ArrayList(f32) = .empty;
+var wasm_sdf_slice_buf: ?[]f32 = null;
+
+fn freeSdfSliceBuffer() void {
+    const alloc = memory.persistent_allocator;
+    if (wasm_sdf_slice_buf) |old| {
+        alloc.free(old);
+        wasm_sdf_slice_buf = null;
+    }
+}
 
 pub export fn hlr_free_buffers() void {
     const alloc = memory.persistent_allocator;
@@ -2663,6 +2843,7 @@ pub export fn hlr_free_buffers() void {
     }
     wasm_part_edges_buf.deinit(alloc);
     wasm_part_edges_buf = .empty;
+    freeSdfSliceBuffer();
 }
 
 fn buildActivePartEdgeMesh(alloc: std.mem.Allocator) !?HlrMod.PartEdgeMesh {
@@ -2829,5 +3010,130 @@ pub export fn get_render_ptr() ?[*]const u8 {
 
 pub export fn get_render_len() usize {
     if (wasm_render_buf) |b| return b.len;
+    return 0;
+}
+
+pub export fn section_slice_active_svg(
+    ox: f64,
+    oy: f64,
+    oz: f64,
+    nx: f64,
+    ny: f64,
+    nz: f64,
+    hatch_spacing: f64,
+    hatch_angle_deg: f64,
+    include_bg: u32,
+    width_mm: f64,
+    height_mm: f64,
+) u32 {
+    _ = width_mm;
+    _ = height_mm;
+    const alloc = memory.persistent_allocator;
+    if (wasm_hlr_buf) |old| {
+        alloc.free(old);
+        wasm_hlr_buf = null;
+    }
+    const pos_ptr = get_positions_ptr() orelse return 1;
+    const pos_len = get_positions_len();
+    const idx_ptr = get_indices_ptr() orelse return 1;
+    const idx_len = get_indices_len();
+    if (pos_len == 0 or idx_len == 0) return 1;
+
+    wasm_hlr_buf = HlrSection.exportSectionSvg(
+        alloc,
+        pos_ptr[0..pos_len],
+        idx_ptr[0..idx_len],
+        .{ ox, oy, oz },
+        .{ nx, ny, nz },
+        hatch_spacing,
+        hatch_angle_deg,
+        include_bg != 0,
+        1.0,
+    ) catch return 2;
+    return 0;
+}
+
+pub export fn section_slice_active_dxf(
+    ox: f64,
+    oy: f64,
+    oz: f64,
+    nx: f64,
+    ny: f64,
+    nz: f64,
+    hatch_spacing: f64,
+    hatch_angle_deg: f64,
+    include_bg: u32,
+) u32 {
+    const alloc = memory.persistent_allocator;
+    if (wasm_hlr_buf) |old| {
+        alloc.free(old);
+        wasm_hlr_buf = null;
+    }
+    const pos_ptr = get_positions_ptr() orelse return 1;
+    const pos_len = get_positions_len();
+    const idx_ptr = get_indices_ptr() orelse return 1;
+    const idx_len = get_indices_len();
+    if (pos_len == 0 or idx_len == 0) return 1;
+
+    wasm_hlr_buf = HlrSection.exportSectionDxf(
+        alloc,
+        pos_ptr[0..pos_len],
+        idx_ptr[0..idx_len],
+        .{ ox, oy, oz },
+        .{ nx, ny, nz },
+        hatch_spacing,
+        hatch_angle_deg,
+        include_bg != 0,
+        1.0,
+    ) catch return 2;
+    return 0;
+}
+
+pub export fn section_eval_sdf_slice(
+    ox: f64,
+    oy: f64,
+    oz: f64,
+    nx: f64,
+    ny: f64,
+    nz: f64,
+    half_u: f64,
+    half_v: f64,
+    grid_res: u32,
+) usize {
+    const alloc = memory.persistent_allocator;
+    freeSdfSliceBuffer();
+
+    const pos_slice: []const f32 = if (get_positions_ptr()) |p| p[0..get_positions_len()] else &[_]f32{};
+    const idx_slice: []const u32 = if (get_indices_ptr()) |i| i[0..get_indices_len()] else &[_]u32{};
+
+    var solid_h: u64 = tess_export.active_tess_solid_h;
+    if (solid_h == 0) {
+        if (cdml.evaluator.active_evaluator) |ev| {
+            solid_h = if (ev.last_tess_solid_h != 0) ev.last_tess_solid_h else ev.active_solid_h;
+        }
+    }
+
+    wasm_sdf_slice_buf = HlrSection.evalSdfSliceGrid(
+        alloc,
+        solid_h,
+        pos_slice,
+        idx_slice,
+        .{ ox, oy, oz },
+        .{ nx, ny, nz },
+        half_u,
+        half_v,
+        grid_res,
+    ) catch return 0;
+
+    return wasm_sdf_slice_buf.?.len;
+}
+
+pub export fn get_sdf_slice_ptr() ?[*]const f32 {
+    if (wasm_sdf_slice_buf) |b| return b.ptr;
+    return null;
+}
+
+pub export fn get_sdf_slice_len() usize {
+    if (wasm_sdf_slice_buf) |b| return b.len;
     return 0;
 }

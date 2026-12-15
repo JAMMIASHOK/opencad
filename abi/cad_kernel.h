@@ -2735,6 +2735,39 @@ const uint8_t* get_render_ptr(void);
 size_t get_render_len(void);
 void hlr_free_buffers(void);
 
+/* ------------------------------------------------------------------------- */
+/* Dynamic Section Views, Cross-Hatched Vector Slicing & 2D SDF Field Slice  */
+/* ------------------------------------------------------------------------- */
+uint32_t cdml_get_section_view_count(void);
+const uint8_t* cdml_get_section_view_json_ptr(void);
+size_t cdml_get_section_view_json_len(void);
+
+uint32_t section_slice_active_svg(
+    double ox, double oy, double oz,
+    double nx, double ny, double nz,
+    double hatch_spacing,
+    double hatch_angle_deg,
+    uint32_t include_bg,
+    double width_mm,
+    double height_mm
+);
+uint32_t section_slice_active_dxf(
+    double ox, double oy, double oz,
+    double nx, double ny, double nz,
+    double hatch_spacing,
+    double hatch_angle_deg,
+    uint32_t include_bg
+);
+size_t section_eval_sdf_slice(
+    double ox, double oy, double oz,
+    double nx, double ny, double nz,
+    double half_u,
+    double half_v,
+    uint32_t grid_res
+);
+const float* get_sdf_slice_ptr(void);
+size_t get_sdf_slice_len(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -7,7 +7,7 @@
 [![Docs Portal](https://img.shields.io/badge/Docs_Portal-hassaanmaqsood.github.io%2Fopencad-0A50A8?style=for-the-badge)](https://hassaanmaqsood.github.io/opencad/)
 [![FEAScript Loop Demo](https://img.shields.io/badge/FEAScript_FEM_Loop-Live_Demo-18181B?style=for-the-badge)](https://hassaanmaqsood.github.io/opencad/feascript-demo.html)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-green.svg)](https://opensource.org/licenses/Apache-2.0)
-[![Zig Tests](https://img.shields.io/badge/Zig_Unit_Tests-197%2F197_Passed-brightgreen.svg)](./kernel-zig)
+[![Zig Tests](https://img.shields.io/badge/Zig_Unit_Tests-201%2F201_Passed-brightgreen.svg)](./kernel-zig)
 [![Verification Gates](https://img.shields.io/badge/Verification_Gates-All_10_Passed-success.svg)](./scripts/verify_gates.sh)
 
 ---
@@ -274,9 +274,9 @@ An experimental freestanding C99/C++17 library lives in [`packages/edge-sdk/`](.
 - Pure-Zig CPU software rasterizer (`kernel-zig/src/hlr/raster.zig`) renders orthographic and isometric views with shaded polygons, z-buffered anti-aliased silhouettes, visible/hidden/centerline strokes directly to binary **PNG**, **PPM (P6)**, and **BMP (24-bit)** images via `opencad render` CLI and `renderCDML()` SDK with zero browser, Playwright, or GPU dependency.
 - Full 4-layer **SVG** and **DXF (R12)** technical drawing exports (`visible`, `hidden`, `silhouette`, and coaxial/circular `centerline` layers) integrated across Zig ABI (`hlr_render_active_image`), worker bridge, and Web Studio (`Part Edges` overlay + PNG/SVG/DXF exports).
 
-### Track 3: Dynamic Section Views
-- Add a `<section-view>` element to CDML to define cutting planes in technical drawings.
-- Add an interactive 3D clipping gizmo and 2D $F(x,y,z)$ SDF contour slice inspector in the web studio to inspect interior geometry and implicit sign fields.
+### Track 3: Dynamic Section Views *(Shipped)*
+- Added the CDML `<section-view>` element (`plane="XY|XZ|YZ"`, `offset`, explicit `origin`/`normal`, `hatch-spacing`, `hatch-angle`, `background`) parsed in `evaluator.zig` and exposed through `@open-cad/core` (`sectionView()`, `exportSectionCDML()`) and CLI `opencad section`.
+- Implemented exact triangle-plane slicing, even-odd scanline cross-hatching, clipped background HLR, cut-area computation in `kernel-zig/src/hlr/section.zig` & `cad_hlr_section_view`, plus Studio's 3D clipping plane gizmo and dockable **2D $F(x,y,z)$ SDF Contour Slice Inspector** (`section_inspector.ts`).
 
 ### Track 4: Visual Programming & Blockly Definitions for CDML
 - Define a canonical block specification for **Google Blockly** and node-based visual programming languages mapping 1:1 to CDML v1.1 declarative tags (`<var>`, `<sketch>`, `<brep>`, `<implicit>`, `<csg>`, `<variant-set>`, `<probe>`).

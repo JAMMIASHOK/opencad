@@ -5,12 +5,13 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { exportCDML, renderCDML } from '../dist/index.js';
+import { exportCDML, renderCDML, exportSectionCDML } from '../dist/index.js';
 
 function printUsage() {
   console.error(`Usage:
   opencad export <input.cdml> --format <stl|step> [--ascii] [-o <output>] [--check-manifold]
   opencad render <input.cdml> --format <png|ppm|bmp|svg|dxf> [--view <iso|front|top|right>] [--width 1024] [--height 768] [--hidden] [--shaded|--wireframe-hlr] [--no-centerlines] [-o <output>]
+  opencad section <input.cdml> [--plane <XY|XZ|YZ>] [--offset <mm>] [--origin "x y z"] [--normal "nx ny nz"] [--format <svg|dxf>] [--hatch-spacing <mm>] [--no-bg] [-o <output>]
 
 Options:
   --format, -f       Output format (export: stl|step, render: png|ppm|bmp|svg|dxf)
@@ -124,8 +125,8 @@ async function main() {
   }
 
   const subcmd = args[0];
-  if (subcmd !== 'export' && subcmd !== 'render') {
-    console.error(`Unknown subcommand "${subcmd}". Expected "export" or "render".`);
+  if (subcmd !== 'export' && subcmd !== 'render' && subcmd !== 'section') {
+    console.error(`Unknown subcommand "${subcmd}". Expected "export", "render", or "section".`);
     printUsage();
     process.exit(1);
   }
@@ -141,6 +142,12 @@ async function main() {
   let hidden = false;
   let shaded = true;
   let centerlines = true;
+  let plane = undefined;
+  let offset = undefined;
+  let originVec = undefined;
+  let normalVec = undefined;
+  let hatchSpacing = undefined;
+  let sectionBg = true;
 
   for (let i = 1; i < args.length; i++) {
     const a = args[i];
@@ -148,6 +155,21 @@ async function main() {
       format = (args[++i] || '').toLowerCase();
     } else if (a === '--view' || a === '-v') {
       view = (args[++i] || 'iso').toLowerCase();
+    } else if (a === '--plane' || a === '-p') {
+      const p = (args[++i] || '').toUpperCase();
+      if (p === 'XY' || p === 'XZ' || p === 'YZ') plane = p;
+    } else if (a === '--offset') {
+      offset = Number(args[++i] || 0);
+    } else if (a === '--origin') {
+      const parts = (args[++i] || '').trim().split(/[\s,;]+/).map(Number);
+      if (parts.length >= 3 && parts.every(Number.isFinite)) originVec = [parts[0], parts[1], parts[2]];
+    } else if (a === '--normal') {
+      const parts = (args[++i] || '').trim().split(/[\s,;]+/).map(Number);
+      if (parts.length >= 3 && parts.every(Number.isFinite)) normalVec = [parts[0], parts[1], parts[2]];
+    } else if (a === '--hatch-spacing') {
+      hatchSpacing = Number(args[++i] || 2.0);
+    } else if (a === '--no-bg') {
+      sectionBg = false;
     } else if (a === '--width') {
       width = Number(args[++i] || 1024);
     } else if (a === '--height') {
@@ -175,6 +197,50 @@ async function main() {
       console.error(`Unexpected argument: ${a}`);
       process.exit(1);
     }
+  }
+
+  if (subcmd === 'section') {
+    const secFmt = format === 'dxf' ? 'dxf' : 'svg';
+    if (!inputPath) {
+      console.error('Missing <input.cdml> for section command.');
+      printUsage();
+      process.exit(1);
+    }
+    const absInput = path.resolve(inputPath);
+    const xmlStr = fs.readFileSync(absInput, 'utf8');
+    const importsMap = collectImports(xmlStr, path.dirname(absInput));
+    const res = await exportSectionCDML(xmlStr, {
+      format: secFmt,
+      plane,
+      offset,
+      origin: originVec,
+      normal: normalVec,
+      hatchSpacing,
+      background: sectionBg,
+      importsMap,
+    });
+    const text = secFmt === 'dxf' ? res.dxf : res.svg;
+    if (res.status !== 0 || !text) {
+      console.error(`OpenCAD section failed (status=0x${res.status.toString(16)}): ${res.diagnostic}`);
+      process.exit(2);
+    }
+    const targetOut = outPath || absInput.replace(/\.(cdml|cdmlc|xml)$/i, '') + '.section.' + secFmt;
+    if (targetOut === '-') {
+      process.stdout.write(text);
+    } else {
+      fs.mkdirSync(path.dirname(path.resolve(targetOut)), { recursive: true });
+      fs.writeFileSync(targetOut, text, 'utf8');
+      console.log(JSON.stringify({
+        ok: true,
+        format: secFmt,
+        output: targetOut,
+        bytes: Buffer.byteLength(text, 'utf8'),
+        sectionViews: res.sectionViews.length,
+        vertices: res.vertexCount,
+        triangles: res.triangleCount,
+      }));
+    }
+    return;
   }
 
   if (subcmd === 'render') {

@@ -1101,6 +1101,74 @@ self.onmessage = async (e: MessageEvent) => {
     return;
   }
 
+  if (data.type === 'CDML_SECTION_VIEWS') {
+    const reqId = data.requestId ?? 0;
+    const ok = await ensureKernelWasm();
+    if (!ok || !wasmExports || typeof (wasmExports as any).cdml_get_section_view_json_ptr !== 'function') {
+      self.postMessage({ type: 'CDML_SECTION_VIEWS_READY', requestId: reqId, sectionViews: [] });
+      return;
+    }
+    const jPtr = ((wasmExports as any).cdml_get_section_view_json_ptr() ?? 0) >>> 0;
+    const jLen = ((wasmExports as any).cdml_get_section_view_json_len() ?? 0) >>> 0;
+    let sectionViews: any[] = [];
+    if (jPtr && jLen > 0) {
+      try {
+        sectionViews = JSON.parse(new TextDecoder().decode(new Uint8Array(sharedWasmMemory.buffer, jPtr, jLen).slice()));
+      } catch {
+        sectionViews = [];
+      }
+    }
+    self.postMessage({ type: 'CDML_SECTION_VIEWS_READY', requestId: reqId, sectionViews });
+    return;
+  }
+
+  if (data.type === 'CDML_SECTION_SLICE_VECTOR') {
+    const reqId = data.requestId ?? 0;
+    const isDxf = data.format === 'dxf';
+    const ok = await ensureKernelWasm();
+    if (!ok || !wasmExports) {
+      self.postMessage({ type: 'CDML_SECTION_VECTOR_EXPORTED', requestId: reqId, text: '' });
+      return;
+    }
+    const o = Array.isArray(data.origin) ? data.origin : [0, 0, 0];
+    const n = Array.isArray(data.normal) ? data.normal : [0, 0, 1];
+    const hs = Number(data.hatchSpacing ?? 2.0);
+    const ha = Number(data.hatchAngle ?? 45.0);
+    const bg = data.background !== false ? 1 : 0;
+    const st = isDxf
+      ? Number((wasmExports as any).section_slice_active_dxf?.(o[0], o[1], o[2], n[0], n[1], n[2], hs, ha, bg) ?? 1)
+      : Number((wasmExports as any).section_slice_active_svg?.(o[0], o[1], o[2], n[0], n[1], n[2], hs, ha, bg, 0, 0) ?? 1);
+    const ptr = ((wasmExports as any).get_hlr_ptr?.() ?? 0) >>> 0;
+    const len = ((wasmExports as any).get_hlr_len?.() ?? 0) >>> 0;
+    const text = (st === 0 && ptr && len > 0)
+      ? new TextDecoder().decode(new Uint8Array(sharedWasmMemory.buffer, ptr, len).slice())
+      : '';
+    self.postMessage({ type: 'CDML_SECTION_VECTOR_EXPORTED', requestId: reqId, text });
+    return;
+  }
+
+  if (data.type === 'CDML_EVAL_SDF_SLICE') {
+    const reqId = data.requestId ?? 0;
+    const ok = await ensureKernelWasm();
+    if (!ok || !wasmExports || typeof (wasmExports as any).section_eval_sdf_slice !== 'function') {
+      const empty = new Float32Array(0);
+      self.postMessage({ type: 'CDML_SDF_SLICE_EVALUATED', requestId: reqId, gridBuf: empty.buffer }, [empty.buffer]);
+      return;
+    }
+    const o = Array.isArray(data.origin) ? data.origin : [0, 0, 0];
+    const n = Array.isArray(data.normal) ? data.normal : [0, 0, 1];
+    const halfU = Number(data.halfU ?? 20.0);
+    const halfV = Number(data.halfV ?? 20.0);
+    const res = (data.gridRes ?? 64) >>> 0;
+    const count = ((wasmExports as any).section_eval_sdf_slice(o[0], o[1], o[2], n[0], n[1], n[2], halfU, halfV, res) ?? 0) >>> 0;
+    const ptr = ((wasmExports as any).get_sdf_slice_ptr?.() ?? 0) >>> 0;
+    const grid = (ptr && count > 0)
+      ? new Float32Array(sharedWasmMemory.buffer, ptr, count).slice()
+      : new Float32Array(0);
+    self.postMessage({ type: 'CDML_SDF_SLICE_EVALUATED', requestId: reqId, gridBuf: grid.buffer }, [grid.buffer]);
+    return;
+  }
+
   if (data.type === 'GENERATE') {
     const req = data as SolidGenerationRequest & { requestId?: number };
     const requestId = req.requestId ?? 0;

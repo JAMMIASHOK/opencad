@@ -5,6 +5,10 @@ All notable changes to OpenCAD, the Zig/WASM kernel, CDML v1.0, Studio, and docu
 ## Unreleased / December 2026
 
 ### Added
+- **Dynamic Section Views, Cross-Hatched Vector Slicing & 2D SDF Contour Inspector (`kernel-zig/src/hlr/section.zig`, `kernel-zig/src/cdml/evaluator.zig`, `packages/core-sdk/`, `web-app/src/ui/section_inspector.ts`):**
+  - Added `<section-view>` support in `<body>`/`<exports>` (`plane`, `offset`, `origin`, `normal`, `hatch-spacing`, `hatch-angle`, `background`) with JSON metadata accessors (`cdml_get_section_view_*`), `CdmlBuilder.sectionView()`, `exportSectionCDML()`, CLI `opencad section`, and CodeMirror autocomplete/linter validation.
+  - Built an exact triangle-plane slicer, ANSI31 scanline cross-hatching clipper (`section-outline`, `section-hatch`, half-space `background` layers in SVG/DXF), real `cad_hlr_section_view` curve + area extraction, and 2D $F(x,y,z)$ signed distance slice evaluator (`section_eval_sdf_slice`).
+  - Added model-space 3D clipping plane gizmo (`viewer.ts`), dock toggle `Section`, and collapsible 2D SDF contour heatmap + marching-squares iso-contour inspector (`section_inspector.ts`) with hover `(u, v, F)` readout and Section SVG/DXF download.
 - **Headless CPU Rasterizer (`a3drlib`), 4-Layer Centerline HLR & Web Studio Edge Overlays (`kernel-zig/src/hlr/raster.zig`, `kernel-zig/src/hlr/mod.zig`, `packages/core-sdk/`, `web-app/`):**
   - Pure-Zig z-buffered software rasterizer (`renderToImage`, `hlr_render_active_image`) encoding shaded + anti-aliased orthographic/isometric views directly to PNG (RFC-1950 zlib), PPM (`P6`), and 24-bit BMP without Chromium, WebGL, or external imaging dependencies.
   - Coaxial & circular loop centerline detection (`EDGE_CENTERLINE`, `CENTERLINE` DXF `CENTER` linetype + `<g id="centerline">` SVG group) added alongside `visible`, `hidden`, and `silhouette` layers.

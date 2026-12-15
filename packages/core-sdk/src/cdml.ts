@@ -351,6 +351,37 @@ abstract class _DocChainBase {
     return this.doc.exportStl(target, options);
   }
 
+  public sectionView(
+    id: string,
+    options?: {
+      target?: string;
+      plane?: 'XY' | 'XZ' | 'YZ';
+      offset?: number | string;
+      origin?: [number | string, number | string, number | string] | string;
+      normal?: [number | string, number | string, number | string] | string;
+      hatchSpacing?: number | string;
+      hatchAngle?: number | string;
+      background?: boolean;
+    }
+  ): CdmlDocument {
+    return this.doc.sectionView(id, options);
+  }
+  public section_view(
+    id: string,
+    options?: {
+      target?: string;
+      plane?: 'XY' | 'XZ' | 'YZ';
+      offset?: number | string;
+      origin?: [number | string, number | string, number | string] | string;
+      normal?: [number | string, number | string, number | string] | string;
+      hatchSpacing?: number | string;
+      hatchAngle?: number | string;
+      background?: boolean;
+    }
+  ): CdmlDocument {
+    return this.doc.sectionView(id, options);
+  }
+
   public toCDML(): string {
     return this.doc.toCDML();
   }
@@ -1957,6 +1988,38 @@ export class CdmlDocument extends _DocChainBase {
     return this;
   }
 
+  public override sectionView(
+    id: string,
+    options?: {
+      target?: string;
+      plane?: 'XY' | 'XZ' | 'YZ';
+      offset?: number | string;
+      origin?: [number | string, number | string, number | string] | string;
+      normal?: [number | string, number | string, number | string] | string;
+      hatchSpacing?: number | string;
+      hatchAngle?: number | string;
+      background?: boolean;
+    }
+  ): this {
+    const attrs = [fmtAttr('id', id)];
+    if (options?.target) attrs.push(fmtAttr('target', options.target));
+    if (options?.plane) attrs.push(fmtAttr('plane', options.plane));
+    if (options?.offset !== undefined) attrs.push(fmtAttr('offset', String(options.offset)));
+    if (options?.origin !== undefined) {
+      const oStr = Array.isArray(options.origin) ? options.origin.join(' ') : options.origin;
+      attrs.push(fmtAttr('origin', oStr));
+    }
+    if (options?.normal !== undefined) {
+      const nStr = Array.isArray(options.normal) ? options.normal.join(' ') : options.normal;
+      attrs.push(fmtAttr('normal', nStr));
+    }
+    if (options?.hatchSpacing !== undefined) attrs.push(fmtAttr('hatch-spacing', String(options.hatchSpacing)));
+    if (options?.hatchAngle !== undefined) attrs.push(fmtAttr('hatch-angle', String(options.hatchAngle)));
+    if (options?.background !== undefined) attrs.push(fmtAttr('background', fmtBool(options.background)));
+    this.exports.push(`    <section-view ${attrs.join(' ')}/>`);
+    return this;
+  }
+
   public override toCDML(): string {
     const lines: string[] = [
       '<?xml version="1.0" encoding="UTF-8"?>',
@@ -2166,6 +2229,143 @@ export async function renderCDML(
     format: options.format,
     view,
     bytes: outBytes,
+    vertexCount: evalRes.vertexCount,
+    triangleCount: evalRes.triangleCount,
+  };
+}
+
+export interface SectionViewDefMeta {
+  id: string;
+  target: string;
+  origin: [number, number, number];
+  normal: [number, number, number];
+  hatch_spacing: number;
+  hatch_angle: number;
+  include_background: boolean;
+}
+
+export interface SectionExportOptions {
+  format?: 'svg' | 'dxf';
+  plane?: 'XY' | 'XZ' | 'YZ';
+  offset?: number;
+  origin?: [number, number, number];
+  normal?: [number, number, number];
+  hatchSpacing?: number;
+  hatchAngle?: number;
+  background?: boolean;
+  importsMap?: Record<string, string>;
+}
+
+export interface CdmlSectionResult {
+  status: number;
+  diagnostic: string;
+  format: 'svg' | 'dxf';
+  svg: string;
+  dxf: string;
+  sectionViews: SectionViewDefMeta[];
+  vertexCount: number;
+  triangleCount: number;
+}
+
+export async function exportSectionCDML(
+  xmlString: string,
+  options: SectionExportOptions = {}
+): Promise<CdmlSectionResult> {
+  const format = options.format ?? 'svg';
+  const emptyRes = (status: number, diagnostic: string): CdmlSectionResult => ({
+    status,
+    diagnostic,
+    format,
+    svg: '',
+    dxf: '',
+    sectionViews: [],
+    vertexCount: 0,
+    triangleCount: 0,
+  });
+
+  const globalAny = globalThis as any;
+  const proc = globalAny.process;
+  if (!(typeof proc !== 'undefined' && proc.versions?.node)) {
+    return emptyRes(-1, 'exportSectionCDML requires Node.js WASM host');
+  }
+  const { instance, memory } = await instantiateNodeCdmlWasm();
+  if (!instance || !memory) {
+    return emptyRes(-1, 'OpenCAD WebAssembly kernel (cad_kernel.wasm) not found');
+  }
+
+  const evalRes = runWasmInstance(instance, memory, xmlString, options.importsMap);
+  if (evalRes.status !== 0) {
+    return { ...emptyRes(evalRes.status, evalRes.diagnostic), vertexCount: evalRes.vertexCount, triangleCount: evalRes.triangleCount };
+  }
+
+  const api = instance.exports as any;
+  const dec = new TextDecoder();
+  let sectionViews: SectionViewDefMeta[] = [];
+  if (typeof api.cdml_get_section_view_json_ptr === 'function' && typeof api.cdml_get_section_view_json_len === 'function') {
+    const jPtr = Number(api.cdml_get_section_view_json_ptr());
+    const jLen = Number(api.cdml_get_section_view_json_len());
+    if (jPtr && jLen > 0) {
+      try {
+        sectionViews = JSON.parse(dec.decode(new Uint8Array(memory.buffer, jPtr, jLen).slice()));
+      } catch {
+        sectionViews = [];
+      }
+    }
+  }
+
+  let origin: [number, number, number] = [0, 0, 0];
+  let normal: [number, number, number] = [0, 0, 1];
+  let hatchSpacing = options.hatchSpacing ?? 2.0;
+  let hatchAngle = options.hatchAngle ?? 45.0;
+  let includeBg = options.background ?? true;
+
+  if (!options.plane && !options.origin && !options.normal && sectionViews.length > 0) {
+    const first = sectionViews[0];
+    origin = first.origin;
+    normal = first.normal;
+    if (options.hatchSpacing === undefined) hatchSpacing = first.hatch_spacing;
+    if (options.hatchAngle === undefined) hatchAngle = first.hatch_angle;
+    if (options.background === undefined) includeBg = first.include_background;
+  } else {
+    if (options.plane === 'XZ') normal = [0, 1, 0];
+    else if (options.plane === 'YZ') normal = [1, 0, 0];
+    if (options.normal) normal = options.normal;
+    if (options.origin) {
+      origin = options.origin;
+    } else if (options.offset !== undefined) {
+      const len = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+      origin = [
+        (normal[0] / len) * options.offset,
+        (normal[1] / len) * options.offset,
+        (normal[2] / len) * options.offset,
+      ];
+    }
+  }
+
+  const st =
+    format === 'dxf'
+      ? Number(api.section_slice_active_dxf(origin[0], origin[1], origin[2], normal[0], normal[1], normal[2], hatchSpacing, hatchAngle, includeBg ? 1 : 0))
+      : Number(api.section_slice_active_svg(origin[0], origin[1], origin[2], normal[0], normal[1], normal[2], hatchSpacing, hatchAngle, includeBg ? 1 : 0, 0, 0));
+
+  if (st !== 0) {
+    return {
+      ...emptyRes(st, `Section ${format.toUpperCase()} slice failed (${st})`),
+      sectionViews,
+      vertexCount: evalRes.vertexCount,
+      triangleCount: evalRes.triangleCount,
+    };
+  }
+
+  const ptr = Number(api.get_hlr_ptr());
+  const len = Number(api.get_hlr_len());
+  const text = ptr && len > 0 ? dec.decode(new Uint8Array(memory.buffer, ptr, len).slice()) : '';
+  return {
+    status: 0,
+    diagnostic: evalRes.diagnostic,
+    format,
+    svg: format === 'svg' ? text : '',
+    dxf: format === 'dxf' ? text : '',
+    sectionViews,
     vertexCount: evalRes.vertexCount,
     triangleCount: evalRes.triangleCount,
   };

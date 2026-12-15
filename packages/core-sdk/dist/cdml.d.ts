@@ -198,6 +198,26 @@ declare abstract class _DocChainBase {
         binary?: boolean;
         format?: string;
     }): CdmlDocument;
+    sectionView(id: string, options?: {
+        target?: string;
+        plane?: 'XY' | 'XZ' | 'YZ';
+        offset?: number | string;
+        origin?: [number | string, number | string, number | string] | string;
+        normal?: [number | string, number | string, number | string] | string;
+        hatchSpacing?: number | string;
+        hatchAngle?: number | string;
+        background?: boolean;
+    }): CdmlDocument;
+    section_view(id: string, options?: {
+        target?: string;
+        plane?: 'XY' | 'XZ' | 'YZ';
+        offset?: number | string;
+        origin?: [number | string, number | string, number | string] | string;
+        normal?: [number | string, number | string, number | string] | string;
+        hatchSpacing?: number | string;
+        hatchAngle?: number | string;
+        background?: boolean;
+    }): CdmlDocument;
     toCDML(): string;
     to_cdml(): string;
     evaluate(importsMap?: Record<string, string>): Promise<CdmlEvaluationResult>;
@@ -777,6 +797,16 @@ export declare class CdmlDocument extends _DocChainBase {
         binary?: boolean;
         format?: string;
     }): this;
+    sectionView(id: string, options?: {
+        target?: string;
+        plane?: 'XY' | 'XZ' | 'YZ';
+        offset?: number | string;
+        origin?: [number | string, number | string, number | string] | string;
+        normal?: [number | string, number | string, number | string] | string;
+        hatchSpacing?: number | string;
+        hatchAngle?: number | string;
+        background?: boolean;
+    }): this;
     toCDML(): string;
     evaluate(importsMap?: Record<string, string>): Promise<CdmlEvaluationResult>;
 }
@@ -792,6 +822,37 @@ export declare function exportCDML(xmlString: string, options: ExportCdmlOptions
  * purely inside Zig/WASM (PNG, PPM, BMP raster or layered SVG, DXF vector) with zero browser dependency.
  */
 export declare function renderCDML(xmlString: string, options: RenderCdmlOptions): Promise<CdmlRenderResult>;
+export interface SectionViewDefMeta {
+    id: string;
+    target: string;
+    origin: [number, number, number];
+    normal: [number, number, number];
+    hatch_spacing: number;
+    hatch_angle: number;
+    include_background: boolean;
+}
+export interface SectionExportOptions {
+    format?: 'svg' | 'dxf';
+    plane?: 'XY' | 'XZ' | 'YZ';
+    offset?: number;
+    origin?: [number, number, number];
+    normal?: [number, number, number];
+    hatchSpacing?: number;
+    hatchAngle?: number;
+    background?: boolean;
+    importsMap?: Record<string, string>;
+}
+export interface CdmlSectionResult {
+    status: number;
+    diagnostic: string;
+    format: 'svg' | 'dxf';
+    svg: string;
+    dxf: string;
+    sectionViews: SectionViewDefMeta[];
+    vertexCount: number;
+    triangleCount: number;
+}
+export declare function exportSectionCDML(xmlString: string, options?: SectionExportOptions): Promise<CdmlSectionResult>;
 export declare const eval_cdml: typeof evalCDML;
 export {};
 //# sourceMappingURL=cdml.d.ts.map

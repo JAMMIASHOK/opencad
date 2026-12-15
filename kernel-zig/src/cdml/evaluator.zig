@@ -67,6 +67,17 @@ pub const ProbeDef = struct {
     value: f64 = 0.0,
 };
 
+pub const SectionViewDef = struct {
+    id: []const u8,
+    target: []const u8,
+    origin: [3]f64,
+    normal: [3]f64,
+    hatch_spacing: f64 = 2.0,
+    hatch_angle_deg: f64 = 45.0,
+    include_background: bool = true,
+    solid_h: u64 = 0,
+};
+
 pub const ChartDef = struct {
     id: []const u8,
     p0: Vec3d,
@@ -122,6 +133,8 @@ pub const DocumentEvaluator = struct {
     surfaces: std.StringHashMap([]const u8),
     regions: std.StringHashMap(*const XmlNode),
     probes: std.StringHashMap(ProbeDef),
+    section_views: std.ArrayList(SectionViewDef),
+    section_views_json_buf: ?[]u8 = null,
     solids: std.StringHashMap(u64),
 
     // Variable index and constant mappings for autodiff evaluation
@@ -146,6 +159,8 @@ pub const DocumentEvaluator = struct {
             .surfaces = std.StringHashMap([]const u8).init(allocator),
             .regions = std.StringHashMap(*const XmlNode).init(allocator),
             .probes = std.StringHashMap(ProbeDef).init(allocator),
+            .section_views = .empty,
+            .section_views_json_buf = null,
             .solids = std.StringHashMap(u64).init(allocator),
             .var_indices = std.StringHashMap(u32).init(allocator),
             .var_values = .empty,
@@ -168,6 +183,11 @@ pub const DocumentEvaluator = struct {
         self.asserts.deinit(self.allocator);
         self.field_slots.deinit();
         self.probes.deinit();
+        self.section_views.deinit(self.allocator);
+        if (self.section_views_json_buf) |jbuf| {
+            self.allocator.free(jbuf);
+            self.section_views_json_buf = null;
+        }
         var it_sol = self.solids.valueIterator();
         while (it_sol.next()) |sh| {
             const h = sh.*;
@@ -632,6 +652,7 @@ pub fn cdml_eval_document(xml_ptr: [*]const u8, xml_len: usize) u32 {
 
     ev.syncVarValues() catch {};
     tess_export.freeDynamicExportBuffers();
+    ev.section_views.clearRetainingCapacity();
 
     // 6. Process <body> and <exports> (§4–§12)
     return executeBodyAndExports(ev, false);
@@ -659,6 +680,7 @@ pub fn cdml_set_var(id_ptr: [*]const u8, id_len: usize, value_f64: f64) u32 {
 
     ev.syncVarValues() catch {};
     tess_export.freeDynamicExportBuffers();
+    ev.section_views.clearRetainingCapacity();
 
     for (ev.asserts.items) |asrt| {
         const val = ev.evaluateExpression(asrt.expr_str, .residual) catch 0.0;
@@ -673,6 +695,7 @@ pub fn cdml_set_var(id_ptr: [*]const u8, id_len: usize, value_f64: f64) u32 {
             }
             ev.syncVarValues() catch {};
     tess_export.freeDynamicExportBuffers();
+    ev.section_views.clearRetainingCapacity();
             setDiagnostic(types.ERR_ASSERT_VIOLATED, asrt.id, asrt.error_msg, asrt.line);
             return types.ERR_ASSERT_VIOLATED;
         }
@@ -694,6 +717,185 @@ pub fn cdml_get_probe_value(id_ptr: [*]const u8, id_len: usize, out_f64_ptr: *f6
     return types.ERR_PROBE_NO_MATCH;
 }
 
+pub fn cdml_get_section_view_count() u32 {
+    const ev = if (active_evaluator) |*e| e else return 0;
+    return @intCast(ev.section_views.items.len);
+}
+
+pub fn cdml_get_section_view_json_ptr() ?[*]const u8 {
+    const ev = if (active_evaluator) |*e| e else return null;
+    if (ev.section_views_json_buf) |b| {
+        if (b.len > 0) return b.ptr;
+    }
+    return null;
+}
+
+pub fn cdml_get_section_view_json_len() usize {
+    const ev = if (active_evaluator) |*e| e else return 0;
+    if (ev.section_views_json_buf) |b| return b.len;
+    return 0;
+}
+
+fn evalVec3Components(ev: *DocumentEvaluator, raw: []const u8) ![3]f64 {
+    var inner = std.mem.trim(u8, raw, " \t\r\n");
+    if (std.mem.startsWith(u8, inner, "vec3(") and std.mem.endsWith(u8, inner, ")")) {
+        inner = inner[5 .. inner.len - 1];
+    }
+    var out = [3]f64{ 0.0, 0.0, 0.0 };
+    var idx: usize = 0;
+    if (std.mem.indexOfScalar(u8, inner, ';') != null) {
+        var it = std.mem.tokenizeScalar(u8, inner, ';');
+        while (it.next()) |tok| {
+            if (idx >= 3) break;
+            out[idx] = try ev.evaluateExpression(tok, .residual);
+            idx += 1;
+        }
+    } else if (std.mem.indexOfScalar(u8, inner, ',') != null) {
+        var it = std.mem.tokenizeScalar(u8, inner, ',');
+        while (it.next()) |tok| {
+            if (idx >= 3) break;
+            out[idx] = try ev.evaluateExpression(tok, .residual);
+            idx += 1;
+        }
+    } else {
+        var it = std.mem.tokenizeAny(u8, inner, " \t\r\n");
+        while (it.next()) |tok| {
+            if (idx >= 3) break;
+            out[idx] = try ev.evaluateExpression(tok, .residual);
+            idx += 1;
+        }
+    }
+    return out;
+}
+
+fn evaluateSectionViewNode(ev: *DocumentEvaluator, node: *const XmlNode) u32 {
+    const sec_id = node.getAttr("id") orelse "sec_1";
+    const target_id = node.getAttr("target") orelse (node.getAttr("source") orelse "");
+    const solid_h = if (target_id.len > 0) (ev.solids.get(target_id) orelse ev.active_solid_h) else ev.active_solid_h;
+
+    var origin = [3]f64{ 0.0, 0.0, 0.0 };
+    var normal = [3]f64{ 0.0, 0.0, 1.0 };
+
+    if (node.getAttr("plane")) |plane_str| {
+        const clean_p = std.mem.trim(u8, plane_str, " \t\r\n");
+        if (std.ascii.eqlIgnoreCase(clean_p, "XY")) {
+            normal = .{ 0.0, 0.0, 1.0 };
+        } else if (std.ascii.eqlIgnoreCase(clean_p, "XZ")) {
+            normal = .{ 0.0, 1.0, 0.0 };
+        } else if (std.ascii.eqlIgnoreCase(clean_p, "YZ")) {
+            normal = .{ 1.0, 0.0, 0.0 };
+        } else {
+            setDiagnostic(types.ERR_XML_SYNTAX, sec_id, "Unknown <section-view> plane shorthand (expected XY, XZ, or YZ)", node.line);
+            return types.ERR_XML_SYNTAX;
+        }
+        if (node.getAttr("offset")) |off_str| {
+            const off_val = ev.evaluateExpression(off_str, .residual) catch {
+                setDiagnostic(types.ERR_UNDEFINED_REF, sec_id, "Invalid offset expression in <section-view>", node.line);
+                return types.ERR_UNDEFINED_REF;
+            };
+            origin = .{ normal[0] * off_val, normal[1] * off_val, normal[2] * off_val };
+        }
+    }
+
+    if (node.getAttr("origin") orelse node.getAttr("point")) |orig_str| {
+        origin = evalVec3Components(ev, orig_str) catch {
+            setDiagnostic(types.ERR_UNDEFINED_REF, sec_id, "Invalid origin expression in <section-view>", node.line);
+            return types.ERR_UNDEFINED_REF;
+        };
+    }
+
+    if (node.getAttr("normal")) |norm_str| {
+        normal = evalVec3Components(ev, norm_str) catch {
+            setDiagnostic(types.ERR_UNDEFINED_REF, sec_id, "Invalid normal expression in <section-view>", node.line);
+            return types.ERR_UNDEFINED_REF;
+        };
+    }
+
+    const n_len = @sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+    if (!(n_len > 1e-9) or !std.math.isFinite(n_len)) {
+        setDiagnostic(types.ERR_EXPR_CONTEXT, sec_id, "Zero-length or non-finite normal in <section-view>", node.line);
+        return types.ERR_EXPR_CONTEXT;
+    }
+    normal[0] /= n_len;
+    normal[1] /= n_len;
+    normal[2] /= n_len;
+
+    const hatch_spacing = if (node.getAttr("hatch-spacing")) |hs|
+        @max(0.05, ev.evaluateExpression(hs, .residual) catch 2.0)
+    else
+        2.0;
+    const hatch_angle_deg = if (node.getAttr("hatch-angle")) |ha|
+        (ev.evaluateExpression(ha, .residual) catch 45.0)
+    else
+        45.0;
+    const include_bg = if (node.getAttr("background")) |bg|
+        !(std.ascii.eqlIgnoreCase(std.mem.trim(u8, bg, " \t"), "false") or std.mem.eql(u8, std.mem.trim(u8, bg, " \t"), "0"))
+    else
+        true;
+
+    ev.section_views.append(ev.allocator, .{
+        .id = sec_id,
+        .target = target_id,
+        .origin = origin,
+        .normal = normal,
+        .hatch_spacing = hatch_spacing,
+        .hatch_angle_deg = hatch_angle_deg,
+        .include_background = include_bg,
+        .solid_h = solid_h,
+    }) catch return types.ERR_XML_SYNTAX;
+    return types.CDML_OK;
+}
+
+fn appendJsonEscaped(out: *std.ArrayList(u8), alloc: std.mem.Allocator, s: []const u8) !void {
+    try out.append(alloc, '"');
+    for (s) |ch| {
+        switch (ch) {
+            '"' => try out.appendSlice(alloc, "\\\""),
+            '\\' => try out.appendSlice(alloc, "\\\\"),
+            '\n' => try out.appendSlice(alloc, "\\n"),
+            '\r' => try out.appendSlice(alloc, "\\r"),
+            '\t' => try out.appendSlice(alloc, "\\t"),
+            else => {
+                if (ch < 0x20) {
+                    try out.print(alloc, "\\u{x:0>4}", .{ch});
+                } else {
+                    try out.append(alloc, ch);
+                }
+            },
+        }
+    }
+    try out.append(alloc, '"');
+}
+
+fn rebuildSectionViewsJson(ev: *DocumentEvaluator) void {
+    if (ev.section_views_json_buf) |old| {
+        ev.allocator.free(old);
+        ev.section_views_json_buf = null;
+    }
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(ev.allocator);
+    out.append(ev.allocator, '[') catch return;
+    for (ev.section_views.items, 0..) |sv, idx| {
+        if (idx > 0) out.append(ev.allocator, ',') catch return;
+        out.appendSlice(ev.allocator, "{\"id\":") catch return;
+        appendJsonEscaped(&out, ev.allocator, sv.id) catch return;
+        out.appendSlice(ev.allocator, ",\"target\":") catch return;
+        appendJsonEscaped(&out, ev.allocator, sv.target) catch return;
+        out.print(
+            ev.allocator,
+            ",\"origin\":[{d:.6},{d:.6},{d:.6}],\"normal\":[{d:.6},{d:.6},{d:.6}],\"hatch_spacing\":{d:.4},\"hatch_angle\":{d:.3},\"include_background\":{s}}}",
+            .{
+                sv.origin[0], sv.origin[1], sv.origin[2],
+                sv.normal[0], sv.normal[1], sv.normal[2],
+                sv.hatch_spacing, sv.hatch_angle_deg,
+                if (sv.include_background) "true" else "false",
+            },
+        ) catch return;
+    }
+    out.append(ev.allocator, ']') catch return;
+    ev.section_views_json_buf = out.toOwnedSlice(ev.allocator) catch null;
+}
+
 // ============================================================================
 // Body & Exports Pipeline
 // ============================================================================
@@ -705,6 +907,7 @@ pub fn executeBodyAndExports(ev: *DocumentEvaluator, skip_heavy_file_exports: bo
     active_diagnostic_len = 0;
     ev.syncVarValues() catch {};
     tess_export.freeDynamicExportBuffers();
+    ev.section_views.clearRetainingCapacity();
 
     // CDML v1.1: Pre-bind built-in global datum charts XY, XZ, YZ (zero boilerplate)
     if (!ev.charts.contains("XY")) {
@@ -856,6 +1059,9 @@ pub fn executeBodyAndExports(ev: *DocumentEvaluator, skip_heavy_file_exports: bo
             } else if (std.mem.eql(u8, child.tag, "probe")) {
                 const status = evaluateProbeNode(ev, child);
                 if (status != types.CDML_OK) return status;
+            } else if (std.mem.eql(u8, child.tag, "section-view")) {
+                const status = evaluateSectionViewNode(ev, child);
+                if (status != types.CDML_OK) return status;
             } else if (std.mem.eql(u8, child.tag, "assert")) {
                 const id = child.getAttr("id") orelse "assert";
                 const expr_str = child.getAttr("expr") orelse continue;
@@ -925,10 +1131,14 @@ pub fn executeBodyAndExports(ev: *DocumentEvaluator, skip_heavy_file_exports: bo
                         setDiagnostic(types.ERR_XML_SYNTAX, target_id, "STL export produced zero bytes", exp.line);
                     }
                 }
+            } else if (std.mem.eql(u8, exp.tag, "section-view")) {
+                const status = evaluateSectionViewNode(ev, exp);
+                if (status != types.CDML_OK) return status;
             }
         }
     }
 
+    rebuildSectionViewsJson(ev);
     return types.CDML_OK;
 }
 

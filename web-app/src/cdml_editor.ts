@@ -15,7 +15,7 @@ const VALID_TAGS = new Set([
   'ineq', 'eq', 'hint', 'brep', 'sweep', 'trajectory', 'translate', 'rotate',
   'scale', 'twist', 'loft', 'section', 'solid_extrude', 'solid_revolve', 'fillet',
   'implicit', 'domain', 'def', 'field', 'csg', 'boolean', 'repeat', 'compose',
-  'layer', 'transform', 'probe', 'exports', 'tessellate', 'step', 'stl',
+  'layer', 'transform', 'probe', 'exports', 'tessellate', 'step', 'stl', 'section-view',
 ]);
 
 const BUILTIN_CHARTS = new Set(['XY', 'XZ', 'YZ']);
@@ -48,6 +48,7 @@ const TAG_SNIPPETS: Completion[] = [
   { label: 'tessellate', type: 'keyword', detail: 'Export mesh target', apply: 'tessellate target="solid_1" chord-tol="0.02" angle-tol="0.05"/>' },
   { label: 'step', type: 'keyword', detail: 'Export AP214 STEP', apply: 'step target="solid_1" schema="AP214"/>' },
   { label: 'stl', type: 'keyword', detail: 'Export binary STL', apply: 'stl target="solid_1" binary="true"/>' },
+  { label: 'section-view', type: 'keyword', detail: 'Cross-section cutting plane', apply: 'section-view id="sec_1" plane="XY" offset="0" hatch-spacing="2.0"/>' },
 ];
 
 const MATH_COMPLETIONS: Completion[] = [
@@ -110,6 +111,7 @@ const TAG_ATTRS: Record<string, string[]> = {
   tessellate: ['target', 'chord-tol', 'angle-tol'],
   step: ['target', 'schema'],
   stl: ['target', 'binary', 'format'],
+  'section-view': ['id', 'target', 'plane', 'offset', 'origin', 'normal', 'hatch-spacing', 'hatch-angle', 'background'],
 };
 
 function levenshtein(a: string, b: string): number {

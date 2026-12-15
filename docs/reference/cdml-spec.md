@@ -1153,6 +1153,29 @@ Practical rule: point a probe at the smallest upstream solid that contains the f
 
 Declaration order: a probe must be declared before the first element that reads it (§12.4).
 
+### 12.7 Dynamic Section Views (`<section-view>`)
+
+`<section-view>` defines a 2D cutting plane inside `<body>` or `<exports>` for exact cross-section SVG/DXF generation, ANSI31 45° scanline cross-hatching, closed cut-area computation, and live Studio 3D clipping / 2D $F(x,y,z)$ SDF contour slicing:
+
+```xml
+<exports>
+  <tessellate target="housing" chord-tol="0.02" angle-tol="0.05"/>
+  <section-view id="mid_cut" target="housing" plane="XY" offset="8.0" hatch-spacing="2.0" hatch-angle="45" background="true"/>
+</exports>
+```
+
+| Attribute | Default | Description |
+| :--- | :--- | :--- |
+| `id` | `"sec_1"` | Unique identifier shown in CLI JSON metadata and the Studio Section preset selector. |
+| `target` / `source` | active solid | Target solid ID sliced by this plane. |
+| `plane` | `"XY"` | Axis-aligned plane shorthand (`XY`, `XZ`, `YZ`). Combined with `offset` along the plane normal. |
+| `offset` | `0.0` | Scalar expression displacing the plane along `normal` (`mm`). |
+| `origin` / `point` | `"0 0 0"` | Explicit 3-component plane origin (`x y z` or comma/semicolon-separated expressions). |
+| `normal` | plane normal | Explicit 3-component outward cutting plane normal (automatically normalized). |
+| `hatch-spacing` | `2.0` | Scanline cross-hatch spacing in millimeters ($\ge 0.05$). |
+| `hatch-angle` | `45.0` | Cross-hatch pattern angle in degrees. |
+| `background` | `"true"` | Projects clipped visible edges behind the cutting plane onto `background` / `BACKGROUND` layers. |
+
 ## 13. Error Codes and Degeneracy Protocols
 
 Every kernel function returns a 32-bit `cdml_status_t`. On failure the kernel writes a structured diagnostic record to a scratch buffer. The payload is machine-readable so a host or autonomous agent can self-correct without guessing.
@@ -1471,6 +1494,7 @@ This document exercises all sections of CDML v1.0: symbolic parameters, design a
 | `<body>` | `<repeat>`, `<compose>`, `<transform>` | `id`, `count`, `ref`, `<layer role inside outside/>` | Pattern instancing, spatial transforms, and semantic multi-body assembly. |
 | `<body>` | `<probe>` | `id`, `type`, `target`, `face-predicate`, `edge-predicate`, `quantity`, `x/y/z` | Evaluates `volume`, `point`, `face-mean/max/min/sum`, or `edge-mean` for telemetry or downstream expressions (`probe('id')`). |
 | `<exports>` | `<tessellate>`, `<step>`, `<stl>` | `target`, `chord-tol`, `angle-tol`, `schema="AP214"`, `binary="true"` | Output mesh, AP214 STEP B-Rep, and binary/ASCII STL targets. |
+| `<body>` / `<exports>` | `<section-view>` | `id`, `target`, `plane="XY\|XZ\|YZ"`, `offset`, `origin`, `normal`, `hatch-spacing`, `hatch-angle`, `background` | Defines cutting planes for cross-hatched SVG/DXF section views and 2D SDF inspection. |
 
 ### 15.2 Built-in Expression Operators & Functions
 

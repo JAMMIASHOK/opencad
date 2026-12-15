@@ -80,6 +80,9 @@ export class CadWorkerBridge {
   private pendingCdmlSvgRequests = new Map<number, { resolve: (val: string) => void; reject: (err: any) => void }>();
   private pendingCdmlDxfRequests = new Map<number, { resolve: (val: string) => void; reject: (err: any) => void }>();
   private pendingCdmlImageRequests = new Map<number, { resolve: (val: Uint8Array) => void; reject: (err: any) => void }>();
+  private pendingCdmlSectionViewsRequests = new Map<number, { resolve: (val: any[]) => void; reject: (err: any) => void }>();
+  private pendingCdmlSectionVecRequests = new Map<number, { resolve: (val: string) => void; reject: (err: any) => void }>();
+  private pendingCdmlSdfSliceRequests = new Map<number, { resolve: (val: Float32Array) => void; reject: (err: any) => void }>();
   private nextRequestId = 1;
 
   constructor() {
@@ -208,6 +211,33 @@ export class CadWorkerBridge {
       if (pending) {
         this.pendingCdmlImageRequests.delete(data.requestId);
         pending.resolve(new Uint8Array(data.imageBuf));
+      }
+      return;
+    }
+
+    if (data.type === 'CDML_SECTION_VIEWS_READY') {
+      const pending = this.pendingCdmlSectionViewsRequests.get(data.requestId);
+      if (pending) {
+        this.pendingCdmlSectionViewsRequests.delete(data.requestId);
+        pending.resolve(Array.isArray(data.sectionViews) ? data.sectionViews : []);
+      }
+      return;
+    }
+
+    if (data.type === 'CDML_SECTION_VECTOR_EXPORTED') {
+      const pending = this.pendingCdmlSectionVecRequests.get(data.requestId);
+      if (pending) {
+        this.pendingCdmlSectionVecRequests.delete(data.requestId);
+        pending.resolve(data.text || '');
+      }
+      return;
+    }
+
+    if (data.type === 'CDML_SDF_SLICE_EVALUATED') {
+      const pending = this.pendingCdmlSdfSliceRequests.get(data.requestId);
+      if (pending) {
+        this.pendingCdmlSdfSliceRequests.delete(data.requestId);
+        pending.resolve(new Float32Array(data.gridBuf));
       }
       return;
     }
@@ -776,6 +806,70 @@ export class CadWorkerBridge {
         formatId,
         edgeMask: options?.edgeMask ?? 0,
         flags,
+      });
+    });
+  }
+
+  public getCDMLSectionViews(): Promise<
+    Array<{
+      id: string;
+      target: string;
+      origin: [number, number, number];
+      normal: [number, number, number];
+      hatch_spacing: number;
+      hatch_angle: number;
+      include_background: boolean;
+    }>
+  > {
+    const requestId = this.nextRequestId++;
+    return new Promise((resolve, reject) => {
+      this.pendingCdmlSectionViewsRequests.set(requestId, { resolve, reject });
+      this.worker.postMessage({ type: 'CDML_SECTION_VIEWS', requestId });
+    });
+  }
+
+  public exportCDMLSectionVector(options: {
+    format: 'svg' | 'dxf';
+    origin: [number, number, number];
+    normal: [number, number, number];
+    hatchSpacing?: number;
+    hatchAngle?: number;
+    background?: boolean;
+  }): Promise<string> {
+    const requestId = this.nextRequestId++;
+    return new Promise((resolve, reject) => {
+      this.pendingCdmlSectionVecRequests.set(requestId, { resolve, reject });
+      this.worker.postMessage({
+        type: 'CDML_SECTION_SLICE_VECTOR',
+        requestId,
+        format: options.format,
+        origin: options.origin,
+        normal: options.normal,
+        hatchSpacing: options.hatchSpacing ?? 2.0,
+        hatchAngle: options.hatchAngle ?? 45.0,
+        background: options.background !== false,
+      });
+    });
+  }
+
+  public evalCDMLSdfSlice(options: {
+    origin: [number, number, number];
+    normal: [number, number, number];
+    halfU: number;
+    halfV: number;
+    gridRes?: number;
+  }): Promise<Float32Array> {
+    const requestId = this.nextRequestId++;
+    return new Promise((resolve, reject) => {
+      this.pendingCdmlSdfSliceRequests.set(requestId, { resolve, reject });
+      this.worker.postMessage({
+        type: 'CDML_EVAL_SDF_SLICE',
+        requestId,
+        origin: options.origin,
+        normal: options.normal,
+        halfU: options.halfU,
+        halfV: options.halfV,
+        gridRes: options.gridRes ?? 64,
       });
     });
   }

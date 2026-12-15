@@ -233,20 +233,111 @@ export class CadViewer {
     this.meshManager.setInspectionMode(mode);
   }
 
-  public clippingPlane: THREE.Plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  public clippingPlane: THREE.Plane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
   public isSectionPlaneEnabled: boolean = false;
   public explodeFactor: number = 0.0;
+  private sectionGizmo: THREE.Group | null = null;
 
-  public enableSectionPlane(enabled: boolean, normal = new THREE.Vector3(0, 0, 1), constant = 0): void {
+  public getActiveMeshBBox(): THREE.Box3 | null {
+    const geom = this.meshManager.solidMesh.geometry;
+    if (geom && geom.attributes.position && geom.attributes.position.count > 0) {
+      geom.computeBoundingBox();
+      if (geom.boundingBox) return geom.boundingBox.clone();
+    }
+    if (this.meshManager.instancedGroup) {
+      const box = new THREE.Box3().setFromObject(this.meshManager.instancedGroup);
+      if (!box.isEmpty()) return box;
+    }
+    return null;
+  }
+
+  private ensureSectionGizmo(): THREE.Group {
+    if (this.sectionGizmo) return this.sectionGizmo;
+    const g = new THREE.Group();
+    g.name = 'cad-section-gizmo';
+
+    const quadGeo = new THREE.PlaneGeometry(1, 1);
+    const quadMat = new THREE.MeshBasicMaterial({
+      color: 0x0ea5e9,
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const quadMesh = new THREE.Mesh(quadGeo, quadMat);
+    quadMesh.raycast = () => {};
+    g.add(quadMesh);
+
+    const borderPts = new Float32Array([
+      -0.5, -0.5, 0,  0.5, -0.5, 0,
+       0.5, -0.5, 0,  0.5,  0.5, 0,
+       0.5,  0.5, 0, -0.5,  0.5, 0,
+      -0.5,  0.5, 0, -0.5, -0.5, 0,
+    ]);
+    const borderGeo = new THREE.BufferGeometry();
+    borderGeo.setAttribute('position', new THREE.BufferAttribute(borderPts, 3));
+    const borderMat = new THREE.LineBasicMaterial({ color: 0x0284c7, transparent: true, opacity: 0.9 });
+    const border = new THREE.LineSegments(borderGeo, borderMat);
+    border.raycast = () => {};
+    g.add(border);
+
+    const arrow = new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, 0), 0.35, 0x0284c7, 0.1, 0.06);
+    g.add(arrow);
+
+    g.visible = false;
+    this.meshManager.group.add(g);
+    this.sectionGizmo = g;
+    return g;
+  }
+
+  public updateSectionGizmo(visible: boolean, origin: THREE.Vector3, normal: THREE.Vector3): void {
+    const g = this.ensureSectionGizmo();
+    g.visible = visible;
+    if (!visible) return;
+
+    const bbox = this.getActiveMeshBBox();
+    const size = new THREE.Vector3(60, 60, 60);
+    const center = new THREE.Vector3(0, 0, 0);
+    if (bbox) {
+      bbox.getSize(size);
+      bbox.getCenter(center);
+    }
+    const span = Math.max(20, Math.max(size.x, size.y, size.z) * 1.25);
+    const n = normal.clone().normalize();
+    const centerProjected = center.clone().sub(n.clone().multiplyScalar(center.clone().sub(origin).dot(n)));
+
+    g.position.copy(centerProjected);
+    g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+    g.scale.set(span, span, span);
+  }
+
+  public setSectionPlane(
+    enabled: boolean,
+    origin: THREE.Vector3,
+    normal: THREE.Vector3,
+    showGizmo: boolean = enabled
+  ): void {
     this.isSectionPlaneEnabled = enabled;
     this.renderer.localClippingEnabled = enabled;
-    this.clippingPlane.normal.copy(normal).normalize();
-    this.clippingPlane.constant = constant;
+    const n = normal.clone().normalize();
+    // Clip half-space dot(p - origin, n) > 0, keeping dot(p - origin, n) <= 0 (consistent with section.zig)
+    const keepNormal = n.clone().negate();
+    const worldOrigin = origin.clone().add(this.meshManager.group.position);
+    this.clippingPlane.setFromNormalAndCoplanarPoint(keepNormal, worldOrigin);
     this.renderer.clippingPlanes = enabled ? [this.clippingPlane] : [];
+    this.updateSectionGizmo(showGizmo, origin, n);
+  }
+
+  public enableSectionPlane(enabled: boolean, normal = new THREE.Vector3(0, 0, 1), constant = 0): void {
+    const n = normal.clone().normalize();
+    const origin = n.clone().multiplyScalar(constant);
+    this.setSectionPlane(enabled, origin, n, enabled);
   }
 
   public setSectionPlaneConstant(constant: number): void {
-    this.clippingPlane.constant = constant;
+    const n = this.clippingPlane.normal.clone().negate();
+    const origin = n.clone().multiplyScalar(constant);
+    this.setSectionPlane(this.isSectionPlaneEnabled, origin, n, this.isSectionPlaneEnabled);
   }
 
   public setExplodeFactor(factor: number): void {

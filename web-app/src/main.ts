@@ -6,6 +6,7 @@ import { tags } from '@lezer/highlight';
 import { CadViewer } from './renderer/viewer';
 import { CadWorkerBridge } from './worker/worker_bridge';
 import { LilController } from './ui/lil_controller';
+import { SectionInspector } from './ui/section_inspector';
 import { getAssetUrl } from './utils/assets';
 import { autoFixCdml, createCdmlEditorExtensions } from './cdml_editor';
 import '../../packages/core-sdk/src/element';
@@ -264,6 +265,7 @@ async function initApp() {
   const btnScreenshot = document.getElementById('btn-screenshot');
   const btnCameraFit = document.getElementById('btn-camera-fit');
   const btnToggleEdges = document.getElementById('btn-toggle-edges');
+  const btnToggleSection = document.getElementById('btn-toggle-section');
   const btnToggleWireframe = document.getElementById('btn-toggle-wireframe');
   const btnToggleGui = document.getElementById('btn-toggle-gui');
   const btnToggleTheme = document.getElementById('btn-toggle-theme');
@@ -315,6 +317,8 @@ async function initApp() {
     document.body.classList.add('hide-params-toggle');
     if (btnToggleGui) btnToggleGui.style.display = 'none';
   }
+
+  let sectionInspector: SectionInspector | null = null;
 
   // Setup ResizeObserver on viewportContainer to keep 60 FPS and 0 aspect distortion
   if (viewportContainer) {
@@ -421,6 +425,7 @@ async function initApp() {
             updateTelemetry(res.probes);
             if (statTriangles) statTriangles.textContent = String(res.mesh.triangleCount);
             if (statVertices) statVertices.textContent = String(res.mesh.vertexCount);
+            sectionInspector?.refreshForUpdatedModel();
           }
           if (res.probes && lilController) {
             lilController.updateProbes(res.probes);
@@ -621,6 +626,12 @@ async function initApp() {
           updateTelemetry(res.probes);
           if (statTriangles) statTriangles.textContent = String(res.mesh.triangleCount);
           if (statVertices) statVertices.textContent = String(res.mesh.vertexCount);
+          if (sectionInspector) {
+            void bridge.getCDMLSectionViews().then((views) => {
+              sectionInspector?.setSectionPresets(views);
+              sectionInspector?.refreshForUpdatedModel();
+            });
+          }
         }
 
         // Update LilController controls (Excluding private variables!)
@@ -808,6 +819,25 @@ async function initApp() {
       if (lilController && !exportsFilter) {
         lilController.setConfig({ edgeOverlay: { ...partEdgeState } });
       }
+    });
+  }
+
+  if (viewportContainer) {
+    sectionInspector = new SectionInspector({
+      container: viewportContainer,
+      viewer,
+      bridge,
+      onDownload: (filename, content, mime) => downloadFile(content, filename, mime),
+      onToggleStateChange: (open) => {
+        btnToggleSection?.classList.toggle('active', open);
+      },
+    });
+  }
+
+  if (btnToggleSection) {
+    btnToggleSection.addEventListener('click', () => {
+      if (!sectionInspector) return;
+      sectionInspector.setOpen(!sectionInspector.isOpened());
     });
   }
 
