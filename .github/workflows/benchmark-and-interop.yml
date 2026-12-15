@@ -15,7 +15,7 @@ on:
 jobs:
   interop-and-gates:
     name: Kernel Gates, STL (trimesh/PrusaSlicer), FreeCAD STEP & Field ABI
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -23,20 +23,25 @@ jobs:
         with:
           node-version: "22"
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Setup Zig Compiler (0.17.0)
         uses: mlugg/setup-zig@v2
         with:
           version: 0.17.0
 
-      - name: Install Python, trimesh, PrusaSlicer, FreeCAD & Playwright deps
+      - name: Install PrusaSlicer, FreeCAD (Snap), ripgrep & Python deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends freecad prusa-slicer python3-pip
-          python3 -m pip install --no-cache-dir trimesh numpy
+          sudo apt-get install -y --no-install-recommends prusa-slicer ripgrep
+          sudo snap install freecad
+          python3 -m pip install --no-cache-dir trimesh numpy wasmtime
 
       - name: Build @open-cad/core & run anti-cheat / manifoldness verification gates
         run: |
-          npm --prefix packages/core-sdk ci
+          npm --prefix packages/core-sdk install --no-audit --no-fund
           npm --prefix packages/core-sdk run build
           ./scripts/verify_gates.sh phase4
 
@@ -51,7 +56,7 @@ jobs:
 
   benchmarks:
     name: Reproducible Peer-Kernel Benchmarks (Node + Chromium)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: interop-and-gates
     steps:
       - uses: actions/checkout@v4
@@ -62,8 +67,8 @@ jobs:
 
       - name: Install core SDK, Playwright Chromium & benchmark peer kernels
         run: |
-          npm --prefix packages/core-sdk ci && npm --prefix packages/core-sdk run build
-          npm --prefix web-app ci
+          npm --prefix packages/core-sdk install --no-audit --no-fund && npm --prefix packages/core-sdk run build
+          npm --prefix web-app ci || npm --prefix web-app install --no-audit --no-fund
           npx --prefix web-app playwright install --with-deps chromium
           npm --prefix benchmarks ci || npm --prefix benchmarks install --no-audit --no-fund
 

@@ -10,7 +10,7 @@ import { exportCDML, renderCDML, exportSectionCDML } from '../dist/index.js';
 function printUsage() {
   console.error(`Usage:
   opencad export <input.cdml> --format <stl|step> [--ascii] [-o <output>] [--check-manifold]
-  opencad render <input.cdml> --format <png|ppm|bmp|svg|dxf> [--view <iso|front|top|right>] [--width 1024] [--height 768] [--hidden] [--shaded|--wireframe-hlr] [--no-centerlines] [-o <output>]
+  opencad render <input.cdml> --format <png|ppm|bmp|svg|dxf> [--view <iso|front|top|right>] [--width 1024] [--height 768] [--hidden] [--shaded|--wireframe-hlr] [--silhouettes-only|--no-edges] [--no-centerlines] [-o <output>]
   opencad section <input.cdml> [--plane <XY|XZ|YZ>] [--offset <mm>] [--origin "x y z"] [--normal "nx ny nz"] [--format <svg|dxf>] [--hatch-spacing <mm>] [--no-bg] [-o <output>]
 
 Options:
@@ -21,6 +21,8 @@ Options:
   --hidden           Include dashed occluded hidden edges
   --shaded           Enable z-buffered shading under HLR edges (default: true for raster)
   --wireframe-hlr    Disable shaded face fill in raster output
+  --silhouettes-only Render only silhouette edges (omits interior creases/seams)
+  --no-edges         Disable all HLR edges in raster output
   --no-centerlines   Omit circular hole/boss centerlines
   --ascii            Emit ASCII STL instead of Binary STL (only with export --format stl)
   -o, --output       Output file path (defaults to <input>.<format>; use '-' for stdout)
@@ -142,6 +144,7 @@ async function main() {
   let hidden = false;
   let shaded = true;
   let centerlines = true;
+  let edgeMask = undefined;
   let plane = undefined;
   let offset = undefined;
   let originVec = undefined;
@@ -180,6 +183,12 @@ async function main() {
       shaded = true;
     } else if (a === '--wireframe-hlr') {
       shaded = false;
+    } else if (a === '--silhouettes-only') {
+      edgeMask = 0x08;
+      centerlines = false;
+    } else if (a === '--no-edges') {
+      edgeMask = 0;
+      centerlines = false;
     } else if (a === '--no-centerlines') {
       centerlines = false;
     } else if (a === '--ascii') {
@@ -261,6 +270,7 @@ async function main() {
       hidden,
       shaded,
       centerlines,
+      edgeMask,
       importsMap,
     });
     if (res.status !== 0 || !res.bytes || res.bytes.byteLength === 0) {

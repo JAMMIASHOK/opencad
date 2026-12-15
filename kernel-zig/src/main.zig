@@ -3014,7 +3014,7 @@ pub export fn hlr_render_active_image(
     edge_mask: u32,
     flags: u32,
 ) u32 {
-    const mask = if (edge_mask == 0) HlrMod.EDGE_ALL_PART else edge_mask;
+    const mask = if (edge_mask == 0 and (flags & HlrRaster.FLAG_SHADED) == 0) HlrMod.EDGE_ALL_PART else edge_mask;
     return renderActiveHlrBasis(viewBasisFromPresetId(view_preset), width, height, format_id, mask, flags);
 }
 

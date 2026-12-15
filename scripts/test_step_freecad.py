@@ -20,9 +20,14 @@ import tempfile
 def generate_and_verify():
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     cli = os.path.join(repo_root, "packages", "core-sdk", "bin", "opencad.mjs")
-    freecad_bin = shutil.which("freecadcmd") or "/usr/bin/freecadcmd"
-    if not os.path.exists(freecad_bin):
-        raise FileNotFoundError(f"freecadcmd not found at {freecad_bin}")
+    freecad_bin = (
+        shutil.which("freecadcmd")
+        or shutil.which("FreeCADCmd")
+        or shutil.which("freecad.cmd")
+        or next((p for p in ("/usr/bin/freecadcmd", "/snap/bin/freecad.cmd") if os.path.exists(p)), None)
+    )
+    if not freecad_bin:
+        raise FileNotFoundError("freecadcmd / freecad.cmd not found in PATH, /usr/bin, or /snap/bin")
 
     fixtures = [
         {
@@ -133,7 +138,7 @@ def generate_and_verify():
         },
     ]
 
-    with tempfile.TemporaryDirectory(prefix="opencad_step_roundtrip_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix=".opencad_step_roundtrip_", dir=repo_root) as tmpdir:
         manifest = []
         for fx in fixtures:
             cdml_path = fx.get("cdml_path")

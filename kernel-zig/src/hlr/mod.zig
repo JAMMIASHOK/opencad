@@ -251,7 +251,7 @@ pub const PartEdgeMesh = struct {
     pub fn classifySilhouettes(self: *PartEdgeMesh, view_dir: Vec3) void {
         for (self.edges.items) |*e| {
             e.flags &= ~EDGE_SILHOUETTE;
-            if ((e.flags & (EDGE_BOUNDARY | EDGE_CREASE)) != 0) continue;
+            if ((e.flags & EDGE_BOUNDARY) != 0) continue;
             const front_a = self.normals.items[e.tri_a].dot(view_dir) > 0.0;
             const front_b = self.normals.items[e.tri_b].dot(view_dir) > 0.0;
             if (front_a != front_b) {
@@ -539,8 +539,9 @@ pub fn computeHlr(
             }
         }
 
-        const is_sil_only = ((edg.flags & EDGE_SILHOUETTE) != 0) and
-            ((edg.flags & (EDGE_BOUNDARY | EDGE_CREASE | EDGE_BREP_EXPLICIT)) == 0);
+        const active_flags = edg.flags & edge_mask;
+        const is_sil_only = ((active_flags & EDGE_SILHOUETTE) != 0) and
+            ((active_flags & (EDGE_BOUNDARY | EDGE_CREASE | EDGE_BREP_EXPLICIT)) == 0);
         const vis_layer: HlrLayer = if (is_sil_only) .silhouette else .visible;
 
         var cursor: f64 = 0.0;
@@ -1139,4 +1140,32 @@ test "a3drlib Zig port: Z-up ViewBasis presets and custom camera match Three.js 
     const custom = ViewBasis.fromDirAndUp(.{ .x = 0, .y = -1, .z = 0 }, .{ .x = 0, .y = 0, .z = 1 });
     try std.testing.expectApproxEqAbs(front.right.x, custom.right.x, 1e-9);
     try std.testing.expectApproxEqAbs(front.up.z, custom.up.z, 1e-9);
+}
+
+test "a3drlib Zig port: EDGE_SILHOUETTE emits 6 silhouette segments on cube contour" {
+    const alloc = std.testing.allocator;
+    const pos = [_]f32{
+        0, 0, 0,  10, 0, 0,  10, 10, 0,  0, 10, 0,
+        0, 0, 10, 10, 0, 10, 10, 10, 10, 0, 10, 10,
+    };
+    const idx = [_]u32{
+        0, 2, 1, 0, 3, 2,
+        4, 5, 6, 4, 6, 7,
+        0, 1, 5, 0, 5, 4,
+        2, 3, 7, 2, 7, 6,
+        1, 2, 6, 1, 6, 5,
+        3, 0, 4, 3, 4, 7,
+    };
+    var mesh = try PartEdgeMesh.buildFromTessellation(alloc, &pos, &idx, null, 25.0);
+    defer mesh.deinit();
+
+    const view = ViewBasis.fromPreset(.iso);
+    var segs = try computeHlr(alloc, &mesh, view, EDGE_SILHOUETTE, false);
+    defer segs.deinit(alloc);
+
+    try std.testing.expectEqual(@as(usize, 6), segs.items.len);
+    for (segs.items) |s| {
+        try std.testing.expect(s.visible);
+        try std.testing.expectEqual(HlrLayer.silhouette, s.layer);
+    }
 }

@@ -1610,12 +1610,9 @@ export async function renderCDML(xmlString, options) {
     const api = instance.exports;
     const includeHidden = options.hidden ? 1 : 0;
     const withCenterlines = options.centerlines !== false;
-    let edgeMask = options.edgeMask ?? 0;
-    if (edgeMask === 0 && withCenterlines) {
-        edgeMask = 0x1F; // BOUNDARY | CREASE | BREP | SILHOUETTE | CENTERLINE
-    }
-    else if (edgeMask === 0) {
-        edgeMask = 0x0F;
+    let edgeMask = options.edgeMask;
+    if (edgeMask === undefined) {
+        edgeMask = withCenterlines ? 0x1F : 0x0F; // BOUNDARY | CREASE | BREP | SILHOUETTE (+ CENTERLINE)
     }
     let outBytes = new Uint8Array(0);
     if (options.format === 'svg' || options.format === 'dxf') {
