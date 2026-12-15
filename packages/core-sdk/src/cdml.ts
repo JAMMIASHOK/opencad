@@ -6,25 +6,40 @@
  * <compose>, <transform>, <assert>, <probe>, and <exports>.
  */
 
+export interface ExportCdmlOptions {
+  format?: 'stl' | 'step';
+  ascii?: boolean;
+  importsMap?: Record<string, string>;
+}
+
 export class CdmlEvaluationResult {
   public readonly status: number;
   public readonly diagnostic: string;
   public readonly probes: Map<string, number>;
   private readonly stepData: string;
   private readonly stlData: Uint8Array;
+  public readonly vertexCount: number;
+  public readonly triangleCount: number;
+  public readonly bbox: [number, number, number, number, number, number];
 
   constructor(
     status: number,
     diagnostic: string,
     probes: Map<string, number>,
     stepData: string,
-    stlData: Uint8Array
+    stlData: Uint8Array,
+    vertexCount = 0,
+    triangleCount = 0,
+    bbox: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0]
   ) {
     this.status = status;
     this.diagnostic = diagnostic;
     this.probes = probes;
     this.stepData = stepData;
     this.stlData = stlData;
+    this.vertexCount = vertexCount;
+    this.triangleCount = triangleCount;
+    this.bbox = bbox;
   }
 
   public probe(probeId: string): number {
@@ -1983,8 +1998,10 @@ export function cdml(units = 'mm', linearTol = '1e-7', angularTol = '1e-11'): Cd
  */
 export async function evalCDML(
   xmlString: string,
-  importsMap?: Record<string, string>
+  importsMap?: Record<string, string>,
+  exportOpts?: ExportCdmlOptions
 ): Promise<CdmlEvaluationResult> {
+  const effectiveImports = exportOpts?.importsMap ?? importsMap;
   const globalAny = globalThis as any;
   const proc = globalAny.process;
   const isNode = typeof proc !== 'undefined' && proc.versions?.node;
@@ -2029,12 +2046,19 @@ export async function evalCDML(
         ...importObj,
         env: { memory: unsharedMem },
       });
-      return runWasmInstance(instance, unsharedMem, xmlString, importsMap);
+      return runWasmInstance(instance, unsharedMem, xmlString, effectiveImports, exportOpts);
     }
-    return runWasmInstance(instance, mem, xmlString, importsMap);
+    return runWasmInstance(instance, mem, xmlString, effectiveImports, exportOpts);
   }
 
   return new CdmlEvaluationResult(0, '', new Map(), '', new Uint8Array(0));
+}
+
+export async function exportCDML(
+  xmlString: string,
+  options: ExportCdmlOptions
+): Promise<CdmlEvaluationResult> {
+  return evalCDML(xmlString, options.importsMap, options);
 }
 
 export const eval_cdml = evalCDML;
@@ -2043,7 +2067,8 @@ function runWasmInstance(
   instance: WebAssembly.Instance,
   mem: WebAssembly.Memory,
   xmlString: string,
-  importsMap?: Record<string, string>
+  importsMap?: Record<string, string>,
+  exportOpts?: ExportCdmlOptions
 ): CdmlEvaluationResult {
   const api = instance.exports as any;
   api.kernel_init();
@@ -2072,11 +2097,36 @@ function runWasmInstance(
   const status = Number(api.cdml_eval_document(docPtr, docLen));
 
   let diagnostic = '';
-  if (status !== 0) {
-    const diagPtr = Number(api.get_string_ptr());
-    const diagLen = Number(api.get_string_len());
-    if (diagPtr && diagLen > 0) {
-      diagnostic = dec.decode(new Uint8Array(mem.buffer, diagPtr, diagLen).slice());
+  const diagPtr = Number(api.get_string_ptr());
+  const diagLen = Number(api.get_string_len());
+  if (diagPtr && diagLen > 0) {
+    diagnostic = dec.decode(new Uint8Array(mem.buffer, diagPtr, diagLen).slice());
+  }
+
+  const ctrlView = new DataView(mem.buffer, 0x0F0000, 128);
+  const solidId = ctrlView.getUint32(0x00, true);
+  const vertexCount = ctrlView.getUint32(0x04, true);
+  const triangleCount = ctrlView.getUint32(0x08, true);
+  const upperBits = ctrlView.getUint32(0x1C, true);
+  const fullHandle = (BigInt(upperBits) << 32n) | BigInt(solidId);
+  const bbox: [number, number, number, number, number, number] = [
+    ctrlView.getFloat64(0x20, true),
+    ctrlView.getFloat64(0x28, true),
+    ctrlView.getFloat64(0x30, true),
+    ctrlView.getFloat64(0x38, true),
+    ctrlView.getFloat64(0x40, true),
+    ctrlView.getFloat64(0x48, true),
+  ];
+
+  if (status === 0 && solidId !== 0 && exportOpts?.format) {
+    if (exportOpts.format === 'stl') {
+      if (exportOpts.ascii || Number(api.get_stl_len()) === 0) {
+        api.solid_export_stl(fullHandle, exportOpts.ascii ? 0 : 1);
+      }
+    } else if (exportOpts.format === 'step') {
+      if (Number(api.get_step_len()) === 0) {
+        api.solid_export_step(fullHandle);
+      }
     }
   }
 
@@ -2111,5 +2161,5 @@ function runWasmInstance(
     stlData = new Uint8Array(mem.buffer, stlPtr, stlLen).slice();
   }
 
-  return new CdmlEvaluationResult(status, diagnostic, probes, stepData, stlData);
+  return new CdmlEvaluationResult(status, diagnostic, probes, stepData, stlData, vertexCount, triangleCount, bbox);
 }

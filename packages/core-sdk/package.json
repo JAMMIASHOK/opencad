@@ -5,6 +5,9 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "opencad": "./bin/opencad.mjs"
+  },
   "exports": {
     ".": {
       "import": "./dist/index.js",
@@ -17,6 +20,9 @@
   },
   "files": [
     "dist",
+    "bin",
+    "cad_core.wasm",
+    "cad_kernel.wasm",
     "README.md"
   ],
   "scripts": {

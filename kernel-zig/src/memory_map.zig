@@ -2,14 +2,47 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 pub const MAGIC_OCAD: u32 = 0x4F434144; // "OCAD"
+pub const MAGIC_OCFD: u32 = 0x4446434F; // "OCFD" (OpenCAD Field Buffer ABI v1)
 pub const VERSION_2: u32 = 2;
+pub const FIELD_ABI_VERSION_1: u16 = 1;
+pub const FIELD_DTYPE_F32: u16 = 0;
+pub const FIELD_DTYPE_F64: u16 = 1;
+pub const FIELD_FLAG_HAS_BBOX: u32 = 1 << 0;
+pub const FIELD_FLAG_READY: u32 = 1 << 1;
 
 pub const CONTROL_BLOCK_OFFSET: usize = 0x000000;
 pub const SOLID_ARENA_OFFSET: usize = 0x001000;
 pub const TESS_BUFFER_OFFSET: usize = 0x0F0000;
 pub const FIELD_BUFFER_OFFSET: usize = 0x1F0000;
 pub const SCRATCH_OFFSET: usize = 0x3F0000;
+pub const FIELD_BUFFER_MAX_BYTES: usize = SCRATCH_OFFSET - FIELD_BUFFER_OFFSET; // 2 MiB (0x200000)
 pub const DIAGNOSTIC_OFFSET: usize = 0x5EC000;
+
+pub const FieldSlotHeader = extern struct {
+    magic: u32 = MAGIC_OCFD, // 0x00
+    version: u16 = FIELD_ABI_VERSION_1, // 0x04
+    dtype: u16 = FIELD_DTYPE_F32, // 0x06 (0=f32, 1=f64)
+    grid_x: u32 = 0, // 0x08
+    grid_y: u32 = 0, // 0x0C
+    grid_z: u32 = 0, // 0x10
+    payload_offset: u32 = 64, // 0x14 (bytes from FIELD_BUFFER_OFFSET, >= 64, 8B aligned)
+    flags: u32 = 0, // 0x18 (bit 0: HAS_BBOX, bit 1: READY)
+    generation: u32 = 0, // 0x1C (atomic write sequence counter)
+    min_x: f32 = 0.0, // 0x20
+    min_y: f32 = 0.0, // 0x24
+    min_z: f32 = 0.0, // 0x28
+    max_x: f32 = 0.0, // 0x2C
+    max_y: f32 = 0.0, // 0x30
+    max_z: f32 = 0.0, // 0x34
+    semantic: u32 = 0, // 0x38 (0=scalar, 1=temperature, 2=von_mises_stress, 3=disp)
+    reserved: u32 = 0, // 0x3C
+};
+
+comptime {
+    if (@sizeOf(FieldSlotHeader) != 64) {
+        @compileError("FieldSlotHeader must be exactly 64 bytes");
+    }
+}
 
 pub const TESS_HEADER_SIZE: usize = 0x80;
 pub const TESS_INLINE_PAYLOAD_OFFSET: usize = TESS_BUFFER_OFFSET + TESS_HEADER_SIZE; // 0x0F0080
@@ -96,4 +129,14 @@ test "ControlBlock initialization and layout" {
     try std.testing.expectEqual(@as(u32, 0x0F0000), cb.tess_buffer_offset);
     try std.testing.expectEqual(@as(u32, 0x1F0000), cb.field_buffer_offset);
     try std.testing.expectEqual(@as(u32, 0x3F0000), cb.scratch_offset);
+}
+
+test "FieldSlotHeader ABI v1 layout is 64 bytes with expected field offsets" {
+    try std.testing.expectEqual(@as(usize, 64), @sizeOf(FieldSlotHeader));
+    try std.testing.expectEqual(@as(usize, 0x00), @offsetOf(FieldSlotHeader, "magic"));
+    try std.testing.expectEqual(@as(usize, 0x06), @offsetOf(FieldSlotHeader, "dtype"));
+    try std.testing.expectEqual(@as(usize, 0x14), @offsetOf(FieldSlotHeader, "payload_offset"));
+    try std.testing.expectEqual(@as(usize, 0x18), @offsetOf(FieldSlotHeader, "flags"));
+    try std.testing.expectEqual(@as(usize, 0x20), @offsetOf(FieldSlotHeader, "min_x"));
+    try std.testing.expectEqual(@as(usize, 0x38), @offsetOf(FieldSlotHeader, "semantic"));
 }

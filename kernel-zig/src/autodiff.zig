@@ -887,36 +887,95 @@ fn resolveFieldDomainAndCheckAllocated(slot: u32) ?struct {
     max_x: f64,
     max_y: f64,
     max_z: f64,
+    is_f64: bool,
     slice: []const u8,
 } {
     const idx = if (slot < field_slots_config.len) slot else 0;
     const cfg = field_slots_config[idx];
-    const gx = if (cfg.grid_x >= 2) cfg.grid_x else 64;
-    const gy = if (cfg.grid_y >= 2) cfg.grid_y else 64;
-    const gz = if (cfg.grid_z >= 2) cfg.grid_z else 24;
-    const voxel_count: usize = @as(usize, gx) * @as(usize, gy) * @as(usize, gz);
-    const byte_len = voxel_count * 4;
+    const base_off = memory_map.FIELD_BUFFER_OFFSET + cfg.byte_offset;
 
-    const field_bytes = memory_map.getMemorySlice(memory_map.FIELD_BUFFER_OFFSET + cfg.byte_offset, byte_len);
+    // Inspect first 64 bytes for Bidirectional Solver Field ABI v1 ("OCFD") header.
+    const hdr_bytes = memory_map.getMemorySlice(base_off, 64);
+    const maybe_magic = std.mem.readInt(u32, hdr_bytes[0x00..0x04], .little);
+    const maybe_ver = std.mem.readInt(u16, hdr_bytes[0x04..0x06], .little);
 
-    // Check if the slot in 0x1F0000 has non-zero populated data
-    const v0: f32 = @bitCast(std.mem.readInt(u32, field_bytes[0..4], .little));
-    const mid_off = (voxel_count / 2) * 4;
-    const v_mid: f32 = @bitCast(std.mem.readInt(u32, field_bytes[mid_off..][0..4], .little));
-
-    const is_populated = (@abs(v0) > 1e-9 or @abs(v_mid) > 1e-9) and !std.math.isNan(v0);
-    if (!is_populated) {
-        return null; // Unallocated / unpopulated slot -> return default with 0 derivative
-    }
-
+    var gx = if (cfg.grid_x >= 2) cfg.grid_x else 64;
+    var gy = if (cfg.grid_y >= 2) cfg.grid_y else 64;
+    var gz = if (cfg.grid_z >= 2) cfg.grid_z else 24;
     var min_x = cfg.min_x;
     var min_y = cfg.min_y;
     var min_z = cfg.min_z;
     var max_x = cfg.max_x;
     var max_y = cfg.max_y;
     var max_z = cfg.max_z;
+    var is_f64 = false;
+    var used_header_bbox = false;
+    var field_bytes: []const u8 = &[_]u8{};
 
-    if (!cfg.active) {
+    if (maybe_magic == memory_map.MAGIC_OCFD and maybe_ver == memory_map.FIELD_ABI_VERSION_1) {
+        const dtype = std.mem.readInt(u16, hdr_bytes[0x06..0x08], .little);
+        const h_gx = std.mem.readInt(u32, hdr_bytes[0x08..0x0C], .little);
+        const h_gy = std.mem.readInt(u32, hdr_bytes[0x0C..0x10], .little);
+        const h_gz = std.mem.readInt(u32, hdr_bytes[0x10..0x14], .little);
+        const payload_off = std.mem.readInt(u32, hdr_bytes[0x14..0x18], .little);
+        const flags = std.mem.readInt(u32, hdr_bytes[0x18..0x1C], .little);
+
+        if (h_gx < 2 or h_gy < 2 or h_gz < 2) return null;
+        if (payload_off < 64) return null;
+        if (dtype != memory_map.FIELD_DTYPE_F32 and dtype != memory_map.FIELD_DTYPE_F64) return null;
+
+        gx = h_gx;
+        gy = h_gy;
+        gz = h_gz;
+        is_f64 = (dtype == memory_map.FIELD_DTYPE_F64);
+
+        const elem_size: usize = if (is_f64) 8 else 4;
+        const voxel_count: usize = @as(usize, gx) * @as(usize, gy) * @as(usize, gz);
+        const payload_bytes: usize = voxel_count * elem_size;
+        if (@as(usize, cfg.byte_offset) + @as(usize, payload_off) + payload_bytes > memory_map.FIELD_BUFFER_MAX_BYTES) {
+            return null;
+        }
+
+        field_bytes = memory_map.getMemorySlice(base_off + @as(usize, payload_off), payload_bytes);
+        const ready_flag = (flags & memory_map.FIELD_FLAG_READY) != 0;
+        const v0 = readRawScalar(field_bytes, 0, is_f64);
+        const v_mid = readRawScalar(field_bytes, voxel_count / 2, is_f64);
+        const is_populated = (ready_flag or @abs(v0) > 1e-9 or @abs(v_mid) > 1e-9) and std.math.isFinite(v0);
+        if (!is_populated) return null;
+
+        if ((flags & memory_map.FIELD_FLAG_HAS_BBOX) != 0) {
+            const hb0: f64 = @floatCast(@as(f32, @bitCast(std.mem.readInt(u32, hdr_bytes[0x20..0x24], .little))));
+            const hb1: f64 = @floatCast(@as(f32, @bitCast(std.mem.readInt(u32, hdr_bytes[0x24..0x28], .little))));
+            const hb2: f64 = @floatCast(@as(f32, @bitCast(std.mem.readInt(u32, hdr_bytes[0x28..0x2C], .little))));
+            const hb3: f64 = @floatCast(@as(f32, @bitCast(std.mem.readInt(u32, hdr_bytes[0x2C..0x30], .little))));
+            const hb4: f64 = @floatCast(@as(f32, @bitCast(std.mem.readInt(u32, hdr_bytes[0x30..0x34], .little))));
+            const hb5: f64 = @floatCast(@as(f32, @bitCast(std.mem.readInt(u32, hdr_bytes[0x34..0x38], .little))));
+            if (hb3 > hb0 and hb4 > hb1 and hb5 > hb2 and std.math.isFinite(hb0)) {
+                min_x = hb0;
+                min_y = hb1;
+                min_z = hb2;
+                max_x = hb3;
+                max_y = hb4;
+                max_z = hb5;
+                used_header_bbox = true;
+            }
+        }
+    } else {
+        // Legacy raw Float32Array slot (backward compatibility with feascript-loop & canary tests)
+        const voxel_count: usize = @as(usize, gx) * @as(usize, gy) * @as(usize, gz);
+        const byte_len = voxel_count * 4;
+        if (@as(usize, cfg.byte_offset) + byte_len > memory_map.FIELD_BUFFER_MAX_BYTES) return null;
+        field_bytes = memory_map.getMemorySlice(base_off, byte_len);
+
+        const v0 = readRawScalar(field_bytes, 0, false);
+        const v_mid = readRawScalar(field_bytes, voxel_count / 2, false);
+        const is_populated = (@abs(v0) > 1e-9 or @abs(v_mid) > 1e-9) and !std.math.isNan(v0);
+        if (!is_populated) {
+            return null; // Unallocated / unpopulated slot -> return default with 0 derivative
+        }
+    }
+
+    if (!cfg.active and !used_header_bbox) {
         // Check if tessellation buffer at 0x0F0020 has a valid bounding box
         const tess_hdr = memory_map.getMemorySlice(memory_map.TESS_BUFFER_OFFSET, 0x50);
         const b0: f64 = @bitCast(std.mem.readInt(u64, tess_hdr[0x20..0x28], .little));
@@ -945,14 +1004,25 @@ fn resolveFieldDomainAndCheckAllocated(slot: u32) ?struct {
         .max_x = max_x,
         .max_y = max_y,
         .max_z = max_z,
+        .is_f64 = is_f64,
         .slice = field_bytes,
     };
 }
 
-inline fn readVoxel(slice: []const u8, gx: u32, gy: u32, ix: u32, iy: u32, iz: u32) f64 {
-    const idx = (@as(usize, iz) * @as(usize, gy) * @as(usize, gx) + @as(usize, iy) * @as(usize, gx) + @as(usize, ix)) * 4;
-    const val_f32: f32 = @bitCast(std.mem.readInt(u32, slice[idx..][0..4], .little));
-    return @floatCast(val_f32);
+inline fn readRawScalar(slice: []const u8, idx_elem: usize, is_f64: bool) f64 {
+    if (is_f64) {
+        const off = idx_elem * 8;
+        return @bitCast(std.mem.readInt(u64, slice[off..][0..8], .little));
+    } else {
+        const off = idx_elem * 4;
+        const val_f32: f32 = @bitCast(std.mem.readInt(u32, slice[off..][0..4], .little));
+        return @floatCast(val_f32);
+    }
+}
+
+inline fn readVoxel(slice: []const u8, gx: u32, gy: u32, ix: u32, iy: u32, iz: u32, is_f64: bool) f64 {
+    const idx = @as(usize, iz) * @as(usize, gy) * @as(usize, gx) + @as(usize, iy) * @as(usize, gx) + @as(usize, ix);
+    return readRawScalar(slice, idx, is_f64);
 }
 
 pub fn sampleFieldTrilinearDual(slot: u32, x: Dual, y: Dual, z: Dual, default_val: Dual) Dual {
@@ -993,14 +1063,14 @@ pub fn sampleFieldTrilinearDual(slot: u32, x: Dual, y: Dual, z: Dual, default_va
     const ty = uy - @as(f64, @floatFromInt(iy0));
     const tz = uz - @as(f64, @floatFromInt(iz0));
 
-    const c000 = readVoxel(info.slice, info.gx, info.gy, ix0, iy0, iz0);
-    const c100 = readVoxel(info.slice, info.gx, info.gy, ix1, iy0, iz0);
-    const c010 = readVoxel(info.slice, info.gx, info.gy, ix0, iy1, iz0);
-    const c110 = readVoxel(info.slice, info.gx, info.gy, ix1, iy1, iz0);
-    const c001 = readVoxel(info.slice, info.gx, info.gy, ix0, iy0, iz1);
-    const c101 = readVoxel(info.slice, info.gx, info.gy, ix1, iy0, iz1);
-    const c011 = readVoxel(info.slice, info.gx, info.gy, ix0, iy1, iz1);
-    const c111 = readVoxel(info.slice, info.gx, info.gy, ix1, iy1, iz1);
+    const c000 = readVoxel(info.slice, info.gx, info.gy, ix0, iy0, iz0, info.is_f64);
+    const c100 = readVoxel(info.slice, info.gx, info.gy, ix1, iy0, iz0, info.is_f64);
+    const c010 = readVoxel(info.slice, info.gx, info.gy, ix0, iy1, iz0, info.is_f64);
+    const c110 = readVoxel(info.slice, info.gx, info.gy, ix1, iy1, iz0, info.is_f64);
+    const c001 = readVoxel(info.slice, info.gx, info.gy, ix0, iy0, iz1, info.is_f64);
+    const c101 = readVoxel(info.slice, info.gx, info.gy, ix1, iy0, iz1, info.is_f64);
+    const c011 = readVoxel(info.slice, info.gx, info.gy, ix0, iy1, iz1, info.is_f64);
+    const c111 = readVoxel(info.slice, info.gx, info.gy, ix1, iy1, iz1, info.is_f64);
 
     const c00 = c000 * (1.0 - tx) + c100 * tx;
     const c10 = c010 * (1.0 - tx) + c110 * tx;
@@ -1063,14 +1133,14 @@ pub fn sampleFieldTrilinearDual3(slot: u32, x: Dual3, y: Dual3, z: Dual3, defaul
     const ty = uy - @as(f64, @floatFromInt(iy0));
     const tz = uz - @as(f64, @floatFromInt(iz0));
 
-    const c000 = readVoxel(info.slice, info.gx, info.gy, ix0, iy0, iz0);
-    const c100 = readVoxel(info.slice, info.gx, info.gy, ix1, iy0, iz0);
-    const c010 = readVoxel(info.slice, info.gx, info.gy, ix0, iy1, iz0);
-    const c110 = readVoxel(info.slice, info.gx, info.gy, ix1, iy1, iz0);
-    const c001 = readVoxel(info.slice, info.gx, info.gy, ix0, iy0, iz1);
-    const c101 = readVoxel(info.slice, info.gx, info.gy, ix1, iy0, iz1);
-    const c011 = readVoxel(info.slice, info.gx, info.gy, ix0, iy1, iz1);
-    const c111 = readVoxel(info.slice, info.gx, info.gy, ix1, iy1, iz1);
+    const c000 = readVoxel(info.slice, info.gx, info.gy, ix0, iy0, iz0, info.is_f64);
+    const c100 = readVoxel(info.slice, info.gx, info.gy, ix1, iy0, iz0, info.is_f64);
+    const c010 = readVoxel(info.slice, info.gx, info.gy, ix0, iy1, iz0, info.is_f64);
+    const c110 = readVoxel(info.slice, info.gx, info.gy, ix1, iy1, iz0, info.is_f64);
+    const c001 = readVoxel(info.slice, info.gx, info.gy, ix0, iy0, iz1, info.is_f64);
+    const c101 = readVoxel(info.slice, info.gx, info.gy, ix1, iy0, iz1, info.is_f64);
+    const c011 = readVoxel(info.slice, info.gx, info.gy, ix0, iy1, iz1, info.is_f64);
+    const c111 = readVoxel(info.slice, info.gx, info.gy, ix1, iy1, iz1, info.is_f64);
 
     const c00 = c000 * (1.0 - tx) + c100 * tx;
     const c10 = c010 * (1.0 - tx) + c110 * tx;
@@ -1163,7 +1233,7 @@ pub fn sampleFieldTrilinearInterval(slot: u32, x: Interval, y: Interval, z: Inte
             while (iy <= cell_y1 + 1) : (iy += 1) {
                 var ix: u32 = cell_x0;
                 while (ix <= cell_x1 + 1) : (ix += 1) {
-                    const v = readVoxel(info.slice, info.gx, info.gy, ix, iy, iz);
+                    const v = readVoxel(info.slice, info.gx, info.gy, ix, iy, iz, info.is_f64);
                     if (v < lo) lo = v;
                     if (v > hi) hi = v;
                 }
@@ -4064,4 +4134,58 @@ test "Expression extractThinShellCandidates decomposes TPMS + box intersection c
     try std.testing.expect(cands[0].clip_expr.?.evalScalar(&pt) < 0.0);
     // Point (-20, 0.5, 0.25) is outside box -> clip > 0
     try std.testing.expect(cands[0].clip_expr.?.evalScalar(&[_]f64{ -20.0, 0.5, 0.25 }) > 0.0);
+}
+
+test "Bidirectional Solver Field ABI v1 (OCFD header + f64 payload) trilinear sampling and gradients" {
+    memory_map.initControlBlock();
+    const gx: u32 = 3;
+    const gy: u32 = 3;
+    const gz: u32 = 3;
+    const payload_off: u32 = 64;
+    const total_bytes = payload_off + (@as(usize, gx) * gy * gz * 8);
+    const slot_mem = memory_map.getMemorySlice(memory_map.FIELD_BUFFER_OFFSET, total_bytes);
+    defer @memset(slot_mem, 0);
+
+    // Linear analytic scalar field f(x, y, z) = 2*x + 5*y + 10*z on [0, 10] x [0, 20] x [0, 4]
+    std.mem.writeInt(u32, slot_mem[0x00..0x04], memory_map.MAGIC_OCFD, .little);
+    std.mem.writeInt(u16, slot_mem[0x04..0x06], memory_map.FIELD_ABI_VERSION_1, .little);
+    std.mem.writeInt(u16, slot_mem[0x06..0x08], memory_map.FIELD_DTYPE_F64, .little);
+    std.mem.writeInt(u32, slot_mem[0x08..0x0C], gx, .little);
+    std.mem.writeInt(u32, slot_mem[0x0C..0x10], gy, .little);
+    std.mem.writeInt(u32, slot_mem[0x10..0x14], gz, .little);
+    std.mem.writeInt(u32, slot_mem[0x14..0x18], payload_off, .little);
+    std.mem.writeInt(u32, slot_mem[0x18..0x1C], memory_map.FIELD_FLAG_HAS_BBOX | memory_map.FIELD_FLAG_READY, .little);
+    std.mem.writeInt(u32, slot_mem[0x1C..0x20], 1, .little);
+    std.mem.writeInt(u32, slot_mem[0x20..0x24], @bitCast(@as(f32, 0.0)), .little);
+    std.mem.writeInt(u32, slot_mem[0x24..0x28], @bitCast(@as(f32, 0.0)), .little);
+    std.mem.writeInt(u32, slot_mem[0x28..0x2C], @bitCast(@as(f32, 0.0)), .little);
+    std.mem.writeInt(u32, slot_mem[0x2C..0x30], @bitCast(@as(f32, 10.0)), .little);
+    std.mem.writeInt(u32, slot_mem[0x30..0x34], @bitCast(@as(f32, 20.0)), .little);
+    std.mem.writeInt(u32, slot_mem[0x34..0x38], @bitCast(@as(f32, 4.0)), .little);
+    std.mem.writeInt(u32, slot_mem[0x38..0x3C], 2, .little);
+
+    for (0..gz) |iz| {
+        const z = (@as(f64, @floatFromInt(iz)) / 2.0) * 4.0;
+        for (0..gy) |iy| {
+            const y = (@as(f64, @floatFromInt(iy)) / 2.0) * 20.0;
+            for (0..gx) |ix| {
+                const x = (@as(f64, @floatFromInt(ix)) / 2.0) * 10.0;
+                const val: f64 = 2.0 * x + 5.0 * y + 10.0 * z;
+                const elem = iz * gy * gx + iy * gx + ix;
+                std.mem.writeInt(u64, slot_mem[payload_off + elem * 8 ..][0..8], @bitCast(val), .little);
+            }
+        }
+    }
+
+    const res3 = sampleFieldTrilinearDual3(
+        0,
+        .{ .val = 3.5, .dx = 1.0, .dy = 0.0, .dz = 0.0 },
+        .{ .val = 12.0, .dx = 0.0, .dy = 1.0, .dz = 0.0 },
+        .{ .val = 2.5, .dx = 0.0, .dy = 0.0, .dz = 1.0 },
+        Dual3.constant(0.0),
+    );
+    try std.testing.expectApproxEqAbs(@as(f64, 2.0 * 3.5 + 5.0 * 12.0 + 10.0 * 2.5), res3.val, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 2.0), res3.dx, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 5.0), res3.dy, 1e-9);
+    try std.testing.expectApproxEqAbs(@as(f64, 10.0), res3.dz, 1e-9);
 }

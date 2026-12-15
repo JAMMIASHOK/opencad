@@ -65,6 +65,7 @@ export default defineConfig({
           items: [
             { text: 'CDML v1.0 Specification', link: '/reference/cdml-spec' },
             { text: 'Polyglot API Reference', link: '/reference/polyglot-api' },
+            { text: 'Bidirectional Solver Field ABI', link: '/reference/solver-field-abi' },
             { text: 'LLM & Agent Authoring Skill', link: '/reference/skill' },
           ],
         },

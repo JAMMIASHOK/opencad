@@ -616,6 +616,33 @@ const StepCylGroup = struct {
     step_surf_id: usize = 0,
 };
 
+const StepConeGroup = struct {
+    axis_orig: Vec3d,
+    axis_dir: Vec3d,
+    ref_dir: Vec3d,
+    base_radius: f64,
+    semi_angle: f64,
+    same_sense: bool,
+    step_surf_id: usize = 0,
+};
+
+const StepSphereGroup = struct {
+    center: Vec3d,
+    radius: f64,
+    same_sense: bool,
+    step_surf_id: usize = 0,
+};
+
+const StepTorusGroup = struct {
+    axis_orig: Vec3d,
+    axis_dir: Vec3d,
+    ref_dir: Vec3d,
+    major_radius: f64,
+    minor_radius: f64,
+    same_sense: bool,
+    step_surf_id: usize = 0,
+};
+
 const CircleArcSpec = struct {
     center: Vec3d,
     radius: f64,
@@ -629,6 +656,18 @@ const StepFaceSurface = union(enum) {
     },
     cylinder: struct {
         cyl_group_idx: usize,
+        same_sense: bool,
+    },
+    cone: struct {
+        cone_group_idx: usize,
+        same_sense: bool,
+    },
+    sphere: struct {
+        sphere_group_idx: usize,
+        same_sense: bool,
+    },
+    torus: struct {
+        torus_group_idx: usize,
         same_sense: bool,
     },
     bspline_quad: struct {
@@ -650,6 +689,170 @@ fn orthoBasis(axis: Vec3d) struct { e1: Vec3d, e2: Vec3d } {
     const e1 = arb.sub(axis.scale(arb.dot(axis))).normalize();
     const e2 = axis.cross(e1).normalize();
     return .{ .e1 = e1, .e2 = e2 };
+}
+
+fn solveLinearSystem(comptime N: usize, a_in: [N][N]f64, b_in: [N]f64) ?[N]f64 {
+    var A = a_in;
+    var b = b_in;
+    for (0..N) |col| {
+        var piv_row = col;
+        var max_abs = @abs(A[col][col]);
+        for ((col + 1)..N) |r| {
+            const v = @abs(A[r][col]);
+            if (v > max_abs) {
+                max_abs = v;
+                piv_row = r;
+            }
+        }
+        if (max_abs < 1e-12 or !std.math.isFinite(max_abs)) return null;
+        if (piv_row != col) {
+            const tmp_row = A[col];
+            A[col] = A[piv_row];
+            A[piv_row] = tmp_row;
+            const tmp_b = b[col];
+            b[col] = b[piv_row];
+            b[piv_row] = tmp_b;
+        }
+        const inv_piv = 1.0 / A[col][col];
+        for ((col + 1)..N) |r| {
+            const factor = A[r][col] * inv_piv;
+            if (factor == 0.0) continue;
+            A[r][col] = 0.0;
+            for ((col + 1)..N) |c| {
+                A[r][c] -= factor * A[col][c];
+            }
+            b[r] -= factor * b[col];
+        }
+    }
+    var x: [N]f64 = undefined;
+    var idx: usize = N;
+    while (idx > 0) {
+        idx -= 1;
+        var sum = b[idx];
+        for ((idx + 1)..N) |c| {
+            sum -= A[idx][c] * x[c];
+        }
+        x[idx] = sum / A[idx][idx];
+        if (!std.math.isFinite(x[idx])) return null;
+    }
+    return x;
+}
+
+fn jacobiSmallestEigenvector6(mat_in: [6][6]f64) ?struct { val: f64, vec: [6]f64 } {
+    var A = mat_in;
+    var V: [6][6]f64 = std.mem.zeroes([6][6]f64);
+    for (0..6) |i| V[i][i] = 1.0;
+
+    for (0..64) |_| {
+        var max_off: f64 = 0.0;
+        var p_idx: usize = 0;
+        var q_idx: usize = 1;
+        for (0..6) |i| {
+            for ((i + 1)..6) |j| {
+                const av = @abs(A[i][j]);
+                if (av > max_off) {
+                    max_off = av;
+                    p_idx = i;
+                    q_idx = j;
+                }
+            }
+        }
+        if (max_off < 1e-13) break;
+
+        const app = A[p_idx][p_idx];
+        const aqq = A[q_idx][q_idx];
+        const apq = A[p_idx][q_idx];
+        const tau = (aqq - app) / (2.0 * apq);
+        const t = if (tau >= 0.0)
+            1.0 / (tau + @sqrt(1.0 + tau * tau))
+        else
+            -1.0 / (-tau + @sqrt(1.0 + tau * tau));
+        const c = 1.0 / @sqrt(1.0 + t * t);
+        const s = t * c;
+
+        A[p_idx][p_idx] = app - t * apq;
+        A[q_idx][q_idx] = aqq + t * apq;
+        A[p_idx][q_idx] = 0.0;
+        A[q_idx][p_idx] = 0.0;
+
+        for (0..6) |k| {
+            if (k == p_idx or k == q_idx) continue;
+            const akp = A[k][p_idx];
+            const akq = A[k][q_idx];
+            A[k][p_idx] = c * akp - s * akq;
+            A[p_idx][k] = A[k][p_idx];
+            A[k][q_idx] = s * akp + c * akq;
+            A[q_idx][k] = A[k][q_idx];
+        }
+        for (0..6) |k| {
+            const vkp = V[k][p_idx];
+            const vkq = V[k][q_idx];
+            V[k][p_idx] = c * vkp - s * vkq;
+            V[k][q_idx] = s * vkp + c * vkq;
+        }
+    }
+
+    var min_i: usize = 0;
+    var min_v = A[0][0];
+    var max_v = A[0][0];
+    for (1..6) |i| {
+        if (A[i][i] < min_v) {
+            min_v = A[i][i];
+            min_i = i;
+        }
+        if (A[i][i] > max_v) max_v = A[i][i];
+    }
+    if (!std.math.isFinite(min_v) or max_v <= 1e-12) return null;
+    if (@abs(min_v) > 0.05 * max_v) return null;
+
+    var ev: [6]f64 = undefined;
+    for (0..6) |k| ev[k] = V[k][min_i];
+    return .{ .val = min_v, .vec = ev };
+}
+
+fn fitRevolutionAxis(tris_slice: anytype, bucket: []const usize, welded_verts: []const Vec3d) ?struct { orig: Vec3d, dir: Vec3d } {
+    if (bucket.len < 4) return null;
+    var p_mean = Vec3d.zero();
+    for (bucket) |ti| {
+        const tv = tris_slice[ti].v;
+        const cent = welded_verts[tv[0]].add(welded_verts[tv[1]]).add(welded_verts[tv[2]]).scale(1.0 / 3.0);
+        p_mean = p_mean.add(cent);
+    }
+    p_mean = p_mean.scale(1.0 / @as(f64, @floatFromInt(bucket.len)));
+
+    var p_scale: f64 = 0.0;
+    for (bucket) |ti| {
+        const tv = tris_slice[ti].v;
+        const cent = welded_verts[tv[0]].add(welded_verts[tv[1]]).add(welded_verts[tv[2]]).scale(1.0 / 3.0);
+        p_scale += cent.sub(p_mean).length();
+    }
+    p_scale = @max(1e-6, p_scale / @as(f64, @floatFromInt(bucket.len)));
+    const inv_scale = 1.0 / p_scale;
+
+    // Pottmann & Wallner Plücker line complex: (c x n) . a + n . q = 0 for all surface normals
+    var M: [6][6]f64 = std.mem.zeroes([6][6]f64);
+    for (bucket) |ti| {
+        const tv = tris_slice[ti].v;
+        const cent = welded_verts[tv[0]].add(welded_verts[tv[1]]).add(welded_verts[tv[2]]).scale(1.0 / 3.0).sub(p_mean).scale(inv_scale);
+        const n = tris_slice[ti].nrm;
+        const cxn = cent.cross(n);
+        const vec6 = [6]f64{ cxn.x, cxn.y, cxn.z, n.x, n.y, n.z };
+        for (0..6) |r| {
+            for (0..6) |c| {
+                M[r][c] += vec6[r] * vec6[c];
+            }
+        }
+    }
+
+    const eig = jacobiSmallestEigenvector6(M) orelse return null;
+    const a_raw = Vec3d.init(eig.vec[0], eig.vec[1], eig.vec[2]);
+    const a_len = a_raw.length();
+    if (a_len < 1e-4) return null;
+
+    const a_dir = a_raw.scale(1.0 / a_len);
+    const q_vec = Vec3d.init(eig.vec[3] / a_len, eig.vec[4] / a_len, eig.vec[5] / a_len).scale(p_scale);
+    const orig = p_mean.add(q_vec.cross(a_dir));
+    return .{ .orig = orig, .dir = a_dir };
 }
 
 fn storeStepOutput(out_items: []const u8) u32 {
@@ -759,6 +962,9 @@ pub fn solid_export_step(solid_h: u64, out_buf: *std.ArrayList(u8)) u32 {
         curv: surface_brep.FaceCurvature,
         is_planar: bool,
         cyl_group: ?usize = null,
+        cone_group: ?usize = null,
+        sphere_group: ?usize = null,
+        torus_group: ?usize = null,
         consumed: bool = false,
     };
 
@@ -844,15 +1050,29 @@ pub fn solid_export_step(solid_h: u64, out_buf: *std.ArrayList(u8)) u32 {
         }
     }
 
-    // 4. Fit & verify exact analytic CYLINDRICAL_SURFACE groups by TopoId
+    // 4. Identify curved tid_hash buckets & fit exact analytic CYLINDRICAL / SPHERICAL / CONICAL / TOROIDAL groups
+    var smooth_curved_tid = std.AutoHashMap(u64, void).init(tmp);
+    var it_em = tri_edge_map.iterator();
+    while (it_em.next()) |entry| {
+        const ref = entry.value_ptr.*;
+        if (ref.count != 2) continue;
+        const ta = tris.items[ref.t0];
+        const tb = tris.items[ref.t1];
+        if (ta.tid_hash != tb.tid_hash) continue;
+        const ndot = ta.nrm.dot(tb.nrm);
+        if (ndot > 0.5 and ndot < 0.9998) {
+            smooth_curved_tid.put(ta.tid_hash, {}) catch return 0;
+        }
+    }
+
     var cyl_groups: std.ArrayList(StepCylGroup) = .empty;
+    var sphere_groups: std.ArrayList(StepSphereGroup) = .empty;
+    var cone_groups: std.ArrayList(StepConeGroup) = .empty;
+    var torus_groups: std.ArrayList(StepTorusGroup) = .empty;
+
     var topo_buckets = std.AutoHashMap(u64, std.ArrayList(usize)).init(tmp);
     for (tris.items, 0..) |tr, ti| {
-        if (tr.is_planar) continue;
-        const kc = @max(@abs(tr.curv.k_min), @abs(tr.curv.k_max));
-        // Candidate cylindrical triangles have K_gauss ~ 0 and non-zero curvature (or curved revolve/region quads with K_gauss == 0)
-        if (@abs(tr.curv.k_gauss) > 1e-3 * @max(1.0, kc * kc)) continue;
-
+        if (tr.is_planar and !smooth_curved_tid.contains(tr.tid_hash)) continue;
         const gop = topo_buckets.getOrPut(tr.tid_hash) catch return 0;
         if (!gop.found_existing) gop.value_ptr.* = .empty;
         gop.value_ptr.append(tmp, ti) catch return 0;
@@ -863,129 +1083,398 @@ pub fn solid_export_step(solid_h: u64, out_buf: *std.ArrayList(u8)) u32 {
         const bucket = entry.value_ptr.items;
         if (bucket.len < 2) continue;
 
-        // Recover cylinder axis direction from cross product of two well-separated facet normals
-        const n0 = tris.items[bucket[0]].nrm;
-        var best_cross = Vec3d.zero();
-        var best_cross_len: f64 = 0.0;
-        for (bucket[1..]) |ti| {
-            const cr = n0.cross(tris.items[ti].nrm);
-            const cl = cr.length();
-            if (cl > best_cross_len) {
-                best_cross_len = cl;
-                best_cross = cr;
+        // 4A. Try exact CYLINDRICAL_SURFACE fit (requires Gaussian curvature K ~ 0 when explicit curvatures exist)
+        const tr0 = tris.items[bucket[0]];
+        const kc0 = @max(@abs(tr0.curv.k_min), @abs(tr0.curv.k_max));
+        var fitted_cyl = false;
+        if (@abs(tr0.curv.k_gauss) <= 1e-3 * @max(1.0, kc0 * kc0)) cyl_blk: {
+            const n0 = tr0.nrm;
+            var best_cross = Vec3d.zero();
+            var best_cross_len: f64 = 0.0;
+            for (bucket[1..]) |ti| {
+                const cr = n0.cross(tris.items[ti].nrm);
+                const cl = cr.length();
+                if (cl > best_cross_len) {
+                    best_cross_len = cl;
+                    best_cross = cr;
+                }
             }
-        }
-        if (best_cross_len < 0.05) continue;
-        const axis_dir = best_cross.scale(1.0 / best_cross_len);
+            if (best_cross_len < 0.05) break :cyl_blk;
+            const axis_dir = best_cross.scale(1.0 / best_cross_len);
 
-        // All triangles in a true cylindrical group must have facet normals orthogonal to axis_dir
-        var all_ortho = true;
-        for (bucket) |ti| {
-            if (@abs(tris.items[ti].nrm.dot(axis_dir)) > 1e-3) {
-                all_ortho = false;
-                break;
+            for (bucket) |ti| {
+                if (@abs(tris.items[ti].nrm.dot(axis_dir)) > 1e-3) break :cyl_blk;
             }
-        }
-        if (!all_ortho) continue;
 
-        const basis = orthoBasis(axis_dir);
-        var uniq_verts = std.AutoHashMap(u32, void).init(tmp);
-        var pts_2d: std.ArrayList([2]f64) = .empty;
-        var z_sum: f64 = 0.0;
+            const basis = orthoBasis(axis_dir);
+            var uniq_verts = std.AutoHashMap(u32, void).init(tmp);
+            var pts_2d: std.ArrayList([2]f64) = .empty;
+            var z_sum: f64 = 0.0;
+            for (bucket) |ti| {
+                for (tris.items[ti].v) |wv| {
+                    if (!uniq_verts.contains(wv)) {
+                        uniq_verts.put(wv, {}) catch return 0;
+                        const p = welded_verts.items[wv];
+                        pts_2d.append(tmp, .{ p.dot(basis.e1), p.dot(basis.e2) }) catch return 0;
+                        z_sum += p.dot(axis_dir);
+                    }
+                }
+            }
+            if (pts_2d.items.len < 3) break :cyl_blk;
+
+            const q0 = pts_2d.items[0];
+            var idx1: usize = 1;
+            var max_d01: f64 = 0.0;
+            for (pts_2d.items, 0..) |q, qi| {
+                const d2 = (q[0] - q0[0]) * (q[0] - q0[0]) + (q[1] - q0[1]) * (q[1] - q0[1]);
+                if (d2 > max_d01) {
+                    max_d01 = d2;
+                    idx1 = qi;
+                }
+            }
+            const q1 = pts_2d.items[idx1];
+            var idx2: usize = 0;
+            var max_area2: f64 = 0.0;
+            for (pts_2d.items, 0..) |q, qi| {
+                const a2 = @abs((q1[0] - q0[0]) * (q[1] - q0[1]) - (q1[1] - q0[1]) * (q[0] - q0[0]));
+                if (a2 > max_area2) {
+                    max_area2 = a2;
+                    idx2 = qi;
+                }
+            }
+            if (max_area2 < 1e-8) break :cyl_blk;
+            const q2 = pts_2d.items[idx2];
+
+            const ax = q0[0];
+            const ay = q0[1];
+            const bx = q1[0];
+            const by = q1[1];
+            const cx = q2[0];
+            const cy = q2[1];
+            const denom_c = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+            if (@abs(denom_c) < 1e-10) break :cyl_blk;
+
+            const a_sq = ax * ax + ay * ay;
+            const b_sq = bx * bx + by * by;
+            const c_sq = cx * cx + cy * cy;
+            const cu = (a_sq * (by - cy) + b_sq * (cy - ay) + c_sq * (ay - by)) / denom_c;
+            const cv = (a_sq * (cx - bx) + b_sq * (ax - cx) + c_sq * (bx - ax)) / denom_c;
+            const rad = @sqrt((ax - cu) * (ax - cu) + (ay - cv) * (ay - cv));
+            if (rad < 1e-4 or rad > 1e6 or !std.math.isFinite(rad)) break :cyl_blk;
+
+            for (pts_2d.items) |q| {
+                const r_i = @sqrt((q[0] - cu) * (q[0] - cu) + (q[1] - cv) * (q[1] - cv));
+                if (@abs(r_i - rad) > config.step_cylinder_fit_tol_mm) break :cyl_blk;
+            }
+
+            const z_mean = z_sum / @as(f64, @floatFromInt(pts_2d.items.len));
+            const axis_orig = basis.e1.scale(cu).add(basis.e2.scale(cv)).add(axis_dir.scale(z_mean));
+
+            const p_cent = welded_verts.items[tr0.v[0]]
+                .add(welded_verts.items[tr0.v[1]])
+                .add(welded_verts.items[tr0.v[2]])
+                .scale(1.0 / 3.0);
+            const rel = p_cent.sub(axis_orig);
+            const radial_out = rel.sub(axis_dir.scale(rel.dot(axis_dir)));
+            const same_sense = (tr0.nrm.dot(radial_out) >= 0.0);
+
+            const cg_idx = cyl_groups.items.len;
+            cyl_groups.append(tmp, .{
+                .axis_orig = axis_orig,
+                .axis_dir = axis_dir,
+                .ref_dir = basis.e1,
+                .radius = rad,
+                .same_sense = same_sense,
+            }) catch return 0;
+
+            for (bucket) |ti| {
+                tris.items[ti].cyl_group = cg_idx;
+                tris.items[ti].is_planar = false;
+            }
+            fitted_cyl = true;
+        }
+        if (fitted_cyl) continue;
+
+        // Collect unique 3D vertices of this bucket for sphere/cone/torus fitting
+        var uniq_v_map = std.AutoHashMap(u32, void).init(tmp);
+        var uniq_pts: std.ArrayList(Vec3d) = .empty;
         for (bucket) |ti| {
             for (tris.items[ti].v) |wv| {
-                if (!uniq_verts.contains(wv)) {
-                    uniq_verts.put(wv, {}) catch return 0;
-                    const p = welded_verts.items[wv];
-                    pts_2d.append(tmp, .{ p.dot(basis.e1), p.dot(basis.e2) }) catch return 0;
-                    z_sum += p.dot(axis_dir);
+                if (!uniq_v_map.contains(wv)) {
+                    uniq_v_map.put(wv, {}) catch return 0;
+                    uniq_pts.append(tmp, welded_verts.items[wv]) catch return 0;
                 }
             }
         }
-        if (pts_2d.items.len < 3) continue;
+        if (uniq_pts.items.len < 4) continue;
 
-        // Pick 3 well-separated projected 2D vertices to compute exact circumcircle (cu, cv, R)
-        const q0 = pts_2d.items[0];
-        var idx1: usize = 1;
-        var max_d01: f64 = 0.0;
-        for (pts_2d.items, 0..) |q, qi| {
-            const d2 = (q[0] - q0[0]) * (q[0] - q0[0]) + (q[1] - q0[1]) * (q[1] - q0[1]);
-            if (d2 > max_d01) {
-                max_d01 = d2;
-                idx1 = qi;
+        // 4B. Try exact SPHERICAL_SURFACE fit (centered 4x4 algebraic sphere fit)
+        var fitted_sphere = false;
+        if (bucket.len >= 8 and uniq_pts.items.len >= 6) sph_blk: {
+            var p_bar = Vec3d.zero();
+            for (uniq_pts.items) |p| p_bar = p_bar.add(p);
+            p_bar = p_bar.scale(1.0 / @as(f64, @floatFromInt(uniq_pts.items.len)));
+
+            var A4: [4][4]f64 = std.mem.zeroes([4][4]f64);
+            var b4: [4]f64 = std.mem.zeroes([4]f64);
+            for (uniq_pts.items) |p_raw| {
+                const p = p_raw.sub(p_bar);
+                const r2 = p.normSq();
+                const row = [4]f64{ 2.0 * p.x, 2.0 * p.y, 2.0 * p.z, 1.0 };
+                for (0..4) |ri| {
+                    b4[ri] += row[ri] * r2;
+                    for (0..4) |ci| {
+                        A4[ri][ci] += row[ri] * row[ci];
+                    }
+                }
             }
-        }
-        const q1 = pts_2d.items[idx1];
-        var idx2: usize = 0;
-        var max_area2: f64 = 0.0;
-        for (pts_2d.items, 0..) |q, qi| {
-            const a2 = @abs((q1[0] - q0[0]) * (q[1] - q0[1]) - (q1[1] - q0[1]) * (q[0] - q0[0]));
-            if (a2 > max_area2) {
-                max_area2 = a2;
-                idx2 = qi;
+            const sol4 = solveLinearSystem(4, A4, b4) orelse break :sph_blk;
+            const c_rel = Vec3d.init(sol4[0], sol4[1], sol4[2]);
+            const rad_sq = c_rel.normSq() + sol4[3];
+            if (rad_sq <= 1e-8 or !std.math.isFinite(rad_sq)) break :sph_blk;
+            const rad = @sqrt(rad_sq);
+            if (rad < 1e-4 or rad > 1e6) break :sph_blk;
+            const center = p_bar.add(c_rel);
+
+            // Check radial residual across every vertex
+            for (uniq_pts.items) |p| {
+                const err_r = @abs(p.sub(center).length() - rad);
+                if (err_r > config.step_cylinder_fit_tol_mm) break :sph_blk;
             }
-        }
-        if (max_area2 < 1e-8) continue;
-        const q2 = pts_2d.items[idx2];
 
-        const ax = q0[0];
-        const ay = q0[1];
-        const bx = q1[0];
-        const by = q1[1];
-        const cx = q2[0];
-        const cy = q2[1];
-        const denom_c = 2.0 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
-        if (@abs(denom_c) < 1e-10) continue;
+            // Ensure normals span 3D directions and match radial normal with consistent sign
+            var min_c = Vec3d.init(1.0, 1.0, 1.0);
+            var max_c = Vec3d.init(-1.0, -1.0, -1.0);
+            var pos_cnt: usize = 0;
+            var neg_cnt: usize = 0;
+            for (bucket) |ti| {
+                const tr = tris.items[ti];
+                if (tr.nrm.x < min_c.x) min_c.x = tr.nrm.x;
+                if (tr.nrm.y < min_c.y) min_c.y = tr.nrm.y;
+                if (tr.nrm.z < min_c.z) min_c.z = tr.nrm.z;
+                if (tr.nrm.x > max_c.x) max_c.x = tr.nrm.x;
+                if (tr.nrm.y > max_c.y) max_c.y = tr.nrm.y;
+                if (tr.nrm.z > max_c.z) max_c.z = tr.nrm.z;
 
-        const a_sq = ax * ax + ay * ay;
-        const b_sq = bx * bx + by * by;
-        const c_sq = cx * cx + cy * cy;
-        const cu = (a_sq * (by - cy) + b_sq * (cy - ay) + c_sq * (ay - by)) / denom_c;
-        const cv = (a_sq * (cx - bx) + b_sq * (ax - cx) + c_sq * (bx - ax)) / denom_c;
-        const rad = @sqrt((ax - cu) * (ax - cu) + (ay - cv) * (ay - cv));
-        if (rad < 1e-4 or rad > 1e6 or !std.math.isFinite(rad)) continue;
-
-        // Verify EVERY vertex of the TopoId group lies on this exact cylinder within 1e-3 mm
-        var all_on_cyl = true;
-        for (pts_2d.items) |q| {
-            const r_i = @sqrt((q[0] - cu) * (q[0] - cu) + (q[1] - cv) * (q[1] - cv));
-            if (@abs(r_i - rad) > config.step_cylinder_fit_tol_mm) {
-                all_on_cyl = false;
-                break;
+                const p_cent = welded_verts.items[tr.v[0]]
+                    .add(welded_verts.items[tr.v[1]])
+                    .add(welded_verts.items[tr.v[2]])
+                    .scale(1.0 / 3.0);
+                const u_rad = p_cent.sub(center).normalize();
+                const d_rad = tr.nrm.dot(u_rad);
+                if (@abs(d_rad) < 0.85) break :sph_blk;
+                if (d_rad >= 0.0) pos_cnt += 1 else neg_cnt += 1;
             }
+            if (pos_cnt > 0 and neg_cnt > 0) break :sph_blk;
+            if ((max_c.x - min_c.x) < 0.05 or (max_c.y - min_c.y) < 0.05 or (max_c.z - min_c.z) < 0.05) break :sph_blk;
+
+            const sg_idx = sphere_groups.items.len;
+            sphere_groups.append(tmp, .{
+                .center = center,
+                .radius = rad,
+                .same_sense = (pos_cnt >= neg_cnt),
+            }) catch return 0;
+
+            for (bucket) |ti| {
+                tris.items[ti].sphere_group = sg_idx;
+                tris.items[ti].is_planar = false;
+            }
+            fitted_sphere = true;
         }
-        if (!all_on_cyl) continue;
+        if (fitted_sphere) continue;
 
-        const z_mean = z_sum / @as(f64, @floatFromInt(pts_2d.items.len));
-        const axis_orig = basis.e1.scale(cu).add(basis.e2.scale(cv)).add(axis_dir.scale(z_mean));
+        // Recover surface-of-revolution axis via Plücker linear complex for CONICAL / TOROIDAL fits
+        const rev_axis = fitRevolutionAxis(tris.items, bucket, welded_verts.items) orelse continue;
 
-        // Determine outward normal sense: convex outer cylinder (.T.) vs concave inner bore/fillet (.F.)
-        const t_rep = tris.items[bucket[0]];
-        const p_cent = welded_verts.items[t_rep.v[0]]
-            .add(welded_verts.items[t_rep.v[1]])
-            .add(welded_verts.items[t_rep.v[2]])
-            .scale(1.0 / 3.0);
-        const rel = p_cent.sub(axis_orig);
-        const radial_out = rel.sub(axis_dir.scale(rel.dot(axis_dir)));
-        const same_sense = (t_rep.nrm.dot(radial_out) >= 0.0);
+        // 4C. Try exact CONICAL_SURFACE fit: r(z) = r0 + s * z along rev_axis
+        var fitted_cone = false;
+        if (bucket.len >= 4) cone_blk: {
+            var dir = rev_axis.dir;
+            var sum_z: f64 = 0.0;
+            var sum_r: f64 = 0.0;
+            var sum_zz: f64 = 0.0;
+            var sum_zr: f64 = 0.0;
+            const n_pts_f = @as(f64, @floatFromInt(uniq_pts.items.len));
+            for (uniq_pts.items) |p| {
+                const rel = p.sub(rev_axis.orig);
+                const z = rel.dot(dir);
+                const r = rel.sub(dir.scale(z)).length();
+                sum_z += z;
+                sum_r += r;
+                sum_zz += z * z;
+                sum_zr += z * r;
+            }
+            const denom = n_pts_f * sum_zz - sum_z * sum_z;
+            if (@abs(denom) < 1e-10) break :cone_blk;
+            var slope = (n_pts_f * sum_zr - sum_z * sum_r) / denom;
+            var r0 = (sum_r - slope * sum_z) / n_pts_f;
+            if (!std.math.isFinite(slope) or !std.math.isFinite(r0)) break :cone_blk;
+            if (@abs(slope) <= 1e-3 or @abs(slope) >= 1e3) break :cone_blk;
 
-        const cg_idx = cyl_groups.items.len;
-        cyl_groups.append(tmp, .{
-            .axis_orig = axis_orig,
-            .axis_dir = axis_dir,
-            .ref_dir = basis.e1,
-            .radius = rad,
-            .same_sense = same_sense,
-        }) catch return 0;
+            // STEP CONICAL_SURFACE requires axis_dir pointing toward INCREASING radius (slope > 0)
+            if (slope < 0.0) {
+                dir = dir.scale(-1.0);
+                slope = -slope;
+            }
 
-        for (bucket) |ti| {
-            tris.items[ti].cyl_group = cg_idx;
+            var z_min: f64 = 1e30;
+            for (uniq_pts.items) |p| {
+                const rel = p.sub(rev_axis.orig);
+                const z = rel.dot(dir);
+                if (z < z_min) z_min = z;
+            }
+            // Refit r0 with positive slope & canonical dir to eliminate sign ambiguity
+            sum_z = 0.0;
+            sum_r = 0.0;
+            for (uniq_pts.items) |p| {
+                const rel = p.sub(rev_axis.orig);
+                const z = rel.dot(dir);
+                const r = rel.sub(dir.scale(z)).length();
+                sum_z += z;
+                sum_r += r;
+            }
+            r0 = (sum_r - slope * sum_z) / n_pts_f;
+
+            const base_r = @max(0.0, r0 + slope * z_min);
+            const semi_angle = std.math.atan(slope);
+            if (semi_angle <= 1e-4 or semi_angle >= 0.5 * std.math.pi - 1e-4) break :cone_blk;
+
+            for (uniq_pts.items) |p| {
+                const rel = p.sub(rev_axis.orig);
+                const z = rel.dot(dir);
+                const r = rel.sub(dir.scale(z)).length();
+                const r_pred = base_r + slope * (z - z_min);
+                if (@abs(r - r_pred) > config.step_cylinder_fit_tol_mm) break :cone_blk;
+            }
+
+            // Verify every triangle normal aligns consistently with analytic cone outward normal
+            const cos_a = @cos(semi_angle);
+            const sin_a = @sin(semi_angle);
+            var pos_cnt: usize = 0;
+            var neg_cnt: usize = 0;
+            for (bucket) |ti| {
+                const tr = tris.items[ti];
+                const p_cent = welded_verts.items[tr.v[0]]
+                    .add(welded_verts.items[tr.v[1]])
+                    .add(welded_verts.items[tr.v[2]])
+                    .scale(1.0 / 3.0);
+                const rel = p_cent.sub(rev_axis.orig);
+                const z = rel.dot(dir);
+                const r_vec = rel.sub(dir.scale(z));
+                if (r_vec.length() < 1e-7) continue;
+                const u_rad = r_vec.normalize();
+                const cone_n = u_rad.scale(cos_a).sub(dir.scale(sin_a));
+                const d_c = tr.nrm.dot(cone_n);
+                if (@abs(d_c) < 0.85) break :cone_blk;
+                if (d_c >= 0.0) pos_cnt += 1 else neg_cnt += 1;
+            }
+            if ((pos_cnt == 0 and neg_cnt == 0) or (pos_cnt > 0 and neg_cnt > 0)) break :cone_blk;
+
+            const basis = orthoBasis(dir);
+            const cg_idx = cone_groups.items.len;
+            cone_groups.append(tmp, .{
+                .axis_orig = rev_axis.orig.add(dir.scale(z_min)),
+                .axis_dir = dir,
+                .ref_dir = basis.e1,
+                .base_radius = base_r,
+                .semi_angle = semi_angle,
+                .same_sense = (pos_cnt >= neg_cnt),
+            }) catch return 0;
+
+            for (bucket) |ti| {
+                tris.items[ti].cone_group = cg_idx;
+                tris.items[ti].is_planar = false;
+            }
+            fitted_cone = true;
+        }
+        if (fitted_cone) continue;
+
+        // 4D. Try exact TOROIDAL_SURFACE fit: (rho - R)^2 + (z - zc)^2 = r^2
+        if (bucket.len >= 12 and uniq_pts.items.len >= 9) tor_blk: {
+            const dir = rev_axis.dir;
+            var A3: [3][3]f64 = std.mem.zeroes([3][3]f64);
+            var b3: [3]f64 = std.mem.zeroes([3]f64);
+            var min_rho: f64 = 1e30;
+            var max_rho: f64 = -1e30;
+            var min_z: f64 = 1e30;
+            var max_z: f64 = -1e30;
+
+            for (uniq_pts.items) |p| {
+                const rel = p.sub(rev_axis.orig);
+                const z = rel.dot(dir);
+                const rho = rel.sub(dir.scale(z)).length();
+                if (rho < min_rho) min_rho = rho;
+                if (rho > max_rho) max_rho = rho;
+                if (z < min_z) min_z = z;
+                if (z > max_z) max_z = z;
+                const rhs = rho * rho + z * z;
+                const row = [3]f64{ 2.0 * rho, 2.0 * z, 1.0 };
+                for (0..3) |ri| {
+                    b3[ri] += row[ri] * rhs;
+                    for (0..3) |ci| {
+                        A3[ri][ci] += row[ri] * row[ci];
+                    }
+                }
+            }
+            const sol3 = solveLinearSystem(3, A3, b3) orelse break :tor_blk;
+            const maj_r = sol3[0];
+            const zc = sol3[1];
+            const min_r_sq = maj_r * maj_r + zc * zc + sol3[2];
+            if (min_r_sq <= 1e-8 or !std.math.isFinite(min_r_sq)) break :tor_blk;
+            const min_r = @sqrt(min_r_sq);
+            if (maj_r <= min_r + 1e-3 or min_r < 1e-4 or maj_r > 1e6) break :tor_blk;
+            if ((max_rho - min_rho) < 0.1 * min_r or (max_z - min_z) < 0.1 * min_r) break :tor_blk;
+
+            const axis_orig = rev_axis.orig.add(dir.scale(zc));
+            for (uniq_pts.items) |p| {
+                const rel = p.sub(axis_orig);
+                const z = rel.dot(dir);
+                const rho = rel.sub(dir.scale(z)).length();
+                const tube_d = @sqrt((rho - maj_r) * (rho - maj_r) + z * z);
+                if (@abs(tube_d - min_r) > config.step_cylinder_fit_tol_mm) break :tor_blk;
+            }
+
+            var pos_cnt: usize = 0;
+            var neg_cnt: usize = 0;
+            for (bucket) |ti| {
+                const tr = tris.items[ti];
+                const p_cent = welded_verts.items[tr.v[0]]
+                    .add(welded_verts.items[tr.v[1]])
+                    .add(welded_verts.items[tr.v[2]])
+                    .scale(1.0 / 3.0);
+                const rel = p_cent.sub(axis_orig);
+                const z = rel.dot(dir);
+                const r_vec = rel.sub(dir.scale(z));
+                if (r_vec.length() < 1e-7) continue;
+                const spine_pt = axis_orig.add(r_vec.normalize().scale(maj_r));
+                const tube_n = p_cent.sub(spine_pt).normalize();
+                const d_t = tr.nrm.dot(tube_n);
+                if (@abs(d_t) < 0.85) break :tor_blk;
+                if (d_t >= 0.0) pos_cnt += 1 else neg_cnt += 1;
+            }
+            if ((pos_cnt == 0 and neg_cnt == 0) or (pos_cnt > 0 and neg_cnt > 0)) break :tor_blk;
+
+            const basis = orthoBasis(dir);
+            const tg_idx = torus_groups.items.len;
+            torus_groups.append(tmp, .{
+                .axis_orig = axis_orig,
+                .axis_dir = dir,
+                .ref_dir = basis.e1,
+                .major_radius = maj_r,
+                .minor_radius = min_r,
+                .same_sense = (pos_cnt >= neg_cnt),
+            }) catch return 0;
+
+            for (bucket) |ti| {
+                tris.items[ti].torus_group = tg_idx;
+                tris.items[ti].is_planar = false;
+            }
         }
     }
 
-    // 5. Identify exact circumferential CIRCLE edges on CylGroups (both cap-rim circles and interior station rings)
+    // 5. Identify exact analytic CIRCLE edges on CylGroups, ConeGroups, SphereGroups, and TorusGroups
     var circle_edges = std.AutoHashMap(u64, CircleArcSpec).init(tmp);
-    if (cyl_groups.items.len > 0) {
+    if (cyl_groups.items.len > 0 or cone_groups.items.len > 0 or sphere_groups.items.len > 0 or torus_groups.items.len > 0) {
         var it_ce = tri_edge_map.iterator();
         while (it_ce.next()) |entry| {
             const ek = entry.key_ptr.*;
@@ -994,6 +1483,12 @@ pub fn solid_export_step(solid_h: u64, out_buf: *std.ArrayList(u8)) u32 {
 
             const ta = tris.items[ref.t0];
             const tb = tris.items[ref.t1];
+            const u_min: u32 = @intCast(ek >> 32);
+            const u_max: u32 = @intCast(ek & 0xFFFFFFFF);
+            const pa = welded_verts.items[u_min];
+            const pb = welded_verts.items[u_max];
+
+            // 5A. Cylinder circumferential edges
             var cg_opt: ?usize = null;
             if (ta.cyl_group != null and tb.is_planar) {
                 const cg = cyl_groups.items[ta.cyl_group.?];
@@ -1004,22 +1499,131 @@ pub fn solid_export_step(solid_h: u64, out_buf: *std.ArrayList(u8)) u32 {
             } else if (ta.cyl_group != null and tb.cyl_group != null and ta.cyl_group.? == tb.cyl_group.?) {
                 cg_opt = ta.cyl_group;
             }
-
             if (cg_opt) |cg_idx| {
                 const cg = cyl_groups.items[cg_idx];
-                const u_min: u32 = @intCast(ek >> 32);
-                const u_max: u32 = @intCast(ek & 0xFFFFFFFF);
-                const pa = welded_verts.items[u_min];
-                const pb = welded_verts.items[u_max];
-                if (@abs(pb.sub(pa).dot(cg.axis_dir)) > 1e-4) continue;
+                if (@abs(pb.sub(pa).dot(cg.axis_dir)) <= 1e-4) {
+                    const z_arc = 0.5 * (pa.dot(cg.axis_dir) + pb.dot(cg.axis_dir));
+                    const center = cg.axis_orig.add(cg.axis_dir.scale(z_arc - cg.axis_orig.dot(cg.axis_dir)));
+                    const r1 = pa.sub(center);
+                    const r2 = pb.sub(center);
+                    const sin_ang = r1.cross(r2).length() / (cg.radius * cg.radius);
+                    if (sin_ang > 1e-5) {
+                        circle_edges.put(ek, .{ .center = center, .radius = cg.radius }) catch return 0;
+                        continue;
+                    }
+                }
+            }
 
-                const z_arc = 0.5 * (pa.dot(cg.axis_dir) + pb.dot(cg.axis_dir));
-                const center = cg.axis_orig.add(cg.axis_dir.scale(z_arc - cg.axis_orig.dot(cg.axis_dir)));
-                const r1 = pa.sub(center);
-                const r2 = pb.sub(center);
-                const sin_ang = r1.cross(r2).length() / (cg.radius * cg.radius);
+            // 5B. Cone circumferential constant-z rim/station circles
+            var cone_opt: ?usize = null;
+            if (ta.cone_group != null and tb.is_planar) {
+                const cn = cone_groups.items[ta.cone_group.?];
+                if (@abs(tb.nrm.dot(cn.axis_dir)) >= 0.99999) cone_opt = ta.cone_group;
+            } else if (tb.cone_group != null and ta.is_planar) {
+                const cn = cone_groups.items[tb.cone_group.?];
+                if (@abs(ta.nrm.dot(cn.axis_dir)) >= 0.99999) cone_opt = tb.cone_group;
+            } else if (ta.cone_group != null and tb.cone_group != null and ta.cone_group.? == tb.cone_group.?) {
+                cone_opt = ta.cone_group;
+            }
+            if (cone_opt) |cn_idx| {
+                const cn = cone_groups.items[cn_idx];
+                if (@abs(pb.sub(pa).dot(cn.axis_dir)) <= 1e-4) {
+                    const za = pa.sub(cn.axis_orig).dot(cn.axis_dir);
+                    const zb = pb.sub(cn.axis_orig).dot(cn.axis_dir);
+                    const z_arc = 0.5 * (za + zb);
+                    const center = cn.axis_orig.add(cn.axis_dir.scale(z_arc));
+                    const rad = cn.base_radius + z_arc * std.math.tan(cn.semi_angle);
+                    if (rad > 1e-4) {
+                        const r1 = pa.sub(center);
+                        const r2 = pb.sub(center);
+                        const sin_ang = r1.cross(r2).length() / (rad * rad);
+                        if (sin_ang > 1e-5) {
+                            circle_edges.put(ek, .{ .center = center, .radius = rad }) catch return 0;
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // 5C. Sphere small circles (cap border) and great circles (interior sphere edges)
+            if (ta.sphere_group != null and tb.is_planar) {
+                const sg = sphere_groups.items[ta.sphere_group.?];
+                const d_pl = pb.sub(pa).dot(tb.nrm);
+                if (@abs(d_pl) <= 1e-4) {
+                    const signed_h = pa.sub(sg.center).dot(tb.nrm);
+                    const r2 = sg.radius * sg.radius - signed_h * signed_h;
+                    if (r2 > 1e-8) {
+                        const rad = @sqrt(r2);
+                        const center = sg.center.add(tb.nrm.scale(signed_h));
+                        const sin_ang = pa.sub(center).cross(pb.sub(center)).length() / (rad * rad);
+                        if (sin_ang > 1e-5) {
+                            circle_edges.put(ek, .{ .center = center, .radius = rad }) catch return 0;
+                            continue;
+                        }
+                    }
+                }
+            } else if (tb.sphere_group != null and ta.is_planar) {
+                const sg = sphere_groups.items[tb.sphere_group.?];
+                const d_pl = pb.sub(pa).dot(ta.nrm);
+                if (@abs(d_pl) <= 1e-4) {
+                    const signed_h = pa.sub(sg.center).dot(ta.nrm);
+                    const r2 = sg.radius * sg.radius - signed_h * signed_h;
+                    if (r2 > 1e-8) {
+                        const rad = @sqrt(r2);
+                        const center = sg.center.add(ta.nrm.scale(signed_h));
+                        const sin_ang = pa.sub(center).cross(pb.sub(center)).length() / (rad * rad);
+                        if (sin_ang > 1e-5) {
+                            circle_edges.put(ek, .{ .center = center, .radius = rad }) catch return 0;
+                            continue;
+                        }
+                    }
+                }
+            } else if (ta.sphere_group != null and tb.sphere_group != null and ta.sphere_group.? == tb.sphere_group.?) {
+                const sg = sphere_groups.items[ta.sphere_group.?];
+                const r1 = pa.sub(sg.center);
+                const r2 = pb.sub(sg.center);
+                const sin_ang = r1.cross(r2).length() / (sg.radius * sg.radius);
                 if (sin_ang > 1e-5) {
-                    circle_edges.put(ek, .{ .center = center, .radius = cg.radius }) catch return 0;
+                    circle_edges.put(ek, .{ .center = sg.center, .radius = sg.radius }) catch return 0;
+                    continue;
+                }
+            }
+
+            // 5D. Torus toroidal (constant-z parallel) and poloidal (constant-azimuth meridian) circles
+            if (ta.torus_group != null and tb.torus_group != null and ta.torus_group.? == tb.torus_group.?) {
+                const tg = torus_groups.items[ta.torus_group.?];
+                const rel_a = pa.sub(tg.axis_orig);
+                const rel_b = pb.sub(tg.axis_orig);
+                const za = rel_a.dot(tg.axis_dir);
+                const zb = rel_b.dot(tg.axis_dir);
+                const ra_vec = rel_a.sub(tg.axis_dir.scale(za));
+                const rb_vec = rel_b.sub(tg.axis_dir.scale(zb));
+                const rho_a = ra_vec.length();
+                const rho_b = rb_vec.length();
+
+                if (@abs(zb - za) <= 1e-4 and @abs(rho_b - rho_a) <= 1e-4 and rho_a > 1e-4) {
+                    // Toroidal constant-z circle
+                    const z_mid = 0.5 * (za + zb);
+                    const rho_mid = 0.5 * (rho_a + rho_b);
+                    const center = tg.axis_orig.add(tg.axis_dir.scale(z_mid));
+                    const sin_ang = pa.sub(center).cross(pb.sub(center)).length() / (rho_mid * rho_mid);
+                    if (sin_ang > 1e-5) {
+                        circle_edges.put(ek, .{ .center = center, .radius = rho_mid }) catch return 0;
+                        continue;
+                    }
+                } else if (rho_a > 1e-4 and rho_b > 1e-4) {
+                    const ua = ra_vec.scale(1.0 / rho_a);
+                    const ub = rb_vec.scale(1.0 / rho_b);
+                    if (ua.cross(ub).length() <= 1e-3 and ua.dot(ub) > 0.0) {
+                        // Poloidal constant-azimuth circle centered on major spine
+                        const u_az = ua.add(ub).normalize();
+                        const spine_c = tg.axis_orig.add(u_az.scale(tg.major_radius));
+                        const sin_ang = pa.sub(spine_c).cross(pb.sub(spine_c)).length() / (tg.minor_radius * tg.minor_radius);
+                        if (sin_ang > 1e-5) {
+                            circle_edges.put(ek, .{ .center = spine_c, .radius = tg.minor_radius }) catch return 0;
+                            continue;
+                        }
+                    }
                 }
             }
         }
@@ -1268,6 +1872,235 @@ pub fn solid_export_step(solid_h: u64, out_buf: *std.ArrayList(u8)) u32 {
         }
     }
 
+    // 6B-Cone. Pair conical frustum triangles into quads (2 CIRCLE + 2 generator LINEs), or apex cone triangles
+    for (0..n_tris) |ti| {
+        if (tris.items[ti].consumed) continue;
+        const cn_idx = tris.items[ti].cone_group orelse continue;
+        const cn = cone_groups.items[cn_idx];
+        const tv = tris.items[ti].v;
+
+        const isConeGenEdge = struct {
+            fn ok(c_grp: StepConeGroup, p_a: Vec3d, p_b: Vec3d) bool {
+                const ra = p_a.sub(c_grp.axis_orig);
+                const rb = p_b.sub(c_grp.axis_orig);
+                const va = ra.sub(c_grp.axis_dir.scale(ra.dot(c_grp.axis_dir)));
+                const vb = rb.sub(c_grp.axis_dir.scale(rb.dot(c_grp.axis_dir)));
+                const la = va.length();
+                const lb = vb.length();
+                if (la < 1e-5 or lb < 1e-5) return true; // connects to apex on cone axis
+                const sin_az = va.cross(vb).length() / (la * lb);
+                return sin_az <= 1e-3 and va.dot(vb) > 0.0;
+            }
+        }.ok;
+
+        var paired = false;
+        for (0..3) |ei| {
+            const u = tv[ei];
+            const v = tv[(ei + 1) % 3];
+            const opp0 = tv[(ei + 2) % 3];
+            const ek = surface_brep.makeEdgeKey(u, v);
+            if (circle_edges.contains(ek)) continue;
+
+            const pa_d = welded_verts.items[u];
+            const pb_d = welded_verts.items[v];
+            if (@abs(pb_d.sub(pa_d).dot(cn.axis_dir)) < 1e-4) continue;
+            if (isConeGenEdge(cn, pa_d, pb_d)) continue; // diagonal must NOT be a generator edge
+
+            const ref = tri_edge_map.get(ek) orelse continue;
+            if (ref.count != 2) continue;
+            const nb_t = if (ref.t0 == ti) ref.t1 else ref.t0;
+            if (nb_t >= n_tris or tris.items[nb_t].consumed) continue;
+            if (tris.items[nb_t].cone_group != cn_idx) continue;
+
+            const nv = tris.items[nb_t].v;
+            var opp1_opt: ?u32 = null;
+            for (0..3) |nei| {
+                if (nv[nei] == v and nv[(nei + 1) % 3] == u) {
+                    opp1_opt = nv[(nei + 2) % 3];
+                    break;
+                }
+            }
+            const opp1 = opp1_opt orelse continue;
+            if (opp1 == opp0) continue;
+
+            const quad = [4]u32{ opp0, u, opp1, v };
+            var valid_quad = true;
+            for (0..4) |qi| {
+                const qa = quad[qi];
+                const qb = quad[(qi + 1) % 4];
+                const q_ek = surface_brep.makeEdgeKey(qa, qb);
+                if (!circle_edges.contains(q_ek) and !isConeGenEdge(cn, welded_verts.items[qa], welded_verts.items[qb])) {
+                    valid_quad = false;
+                    break;
+                }
+            }
+            if (valid_quad) {
+                tris.items[ti].consumed = true;
+                tris.items[nb_t].consumed = true;
+                const loop = tmp.dupe(u32, &quad) catch return 0;
+                step_faces.append(tmp, .{
+                    .outer_loop = loop,
+                    .hole_loops = &[_][]u32{},
+                    .surface = .{ .cone = .{ .cone_group_idx = cn_idx, .same_sense = cn.same_sense } },
+                }) catch return 0;
+                paired = true;
+                break;
+            }
+        }
+        if (!paired) {
+            // Check if all 3 edges of apex triangle are exact CIRCLE or generator LINE edges
+            var valid_tri = true;
+            var circ_cnt: usize = 0;
+            for (0..3) |ei| {
+                const qa = tv[ei];
+                const qb = tv[(ei + 1) % 3];
+                const q_ek = surface_brep.makeEdgeKey(qa, qb);
+                if (circle_edges.contains(q_ek)) {
+                    circ_cnt += 1;
+                } else if (!isConeGenEdge(cn, welded_verts.items[qa], welded_verts.items[qb])) {
+                    valid_tri = false;
+                    break;
+                }
+            }
+            if (valid_tri and circ_cnt == 1) {
+                tris.items[ti].consumed = true;
+                const loop = tmp.dupe(u32, &tv) catch return 0;
+                step_faces.append(tmp, .{
+                    .outer_loop = loop,
+                    .hole_loops = &[_][]u32{},
+                    .surface = .{ .cone = .{ .cone_group_idx = cn_idx, .same_sense = cn.same_sense } },
+                }) catch return 0;
+            }
+        }
+    }
+
+    // 6B-Sphere. Pair spherical quads or emit spherical triangles when all boundary edges are verified CIRCLE arcs
+    for (0..n_tris) |ti| {
+        if (tris.items[ti].consumed) continue;
+        const sg_idx = tris.items[ti].sphere_group orelse continue;
+        const sg = sphere_groups.items[sg_idx];
+        const tv = tris.items[ti].v;
+
+        var paired = false;
+        for (0..3) |ei| {
+            const u = tv[ei];
+            const v = tv[(ei + 1) % 3];
+            const opp0 = tv[(ei + 2) % 3];
+            const ek = surface_brep.makeEdgeKey(u, v);
+            const ref = tri_edge_map.get(ek) orelse continue;
+            if (ref.count != 2) continue;
+            const nb_t = if (ref.t0 == ti) ref.t1 else ref.t0;
+            if (nb_t >= n_tris or tris.items[nb_t].consumed) continue;
+            if (tris.items[nb_t].sphere_group != sg_idx) continue;
+
+            const nv = tris.items[nb_t].v;
+            var opp1_opt: ?u32 = null;
+            for (0..3) |nei| {
+                if (nv[nei] == v and nv[(nei + 1) % 3] == u) {
+                    opp1_opt = nv[(nei + 2) % 3];
+                    break;
+                }
+            }
+            const opp1 = opp1_opt orelse continue;
+            if (opp1 == opp0) continue;
+
+            const quad = [4]u32{ opp0, u, opp1, v };
+            var all_circ = true;
+            for (0..4) |qi| {
+                if (!circle_edges.contains(surface_brep.makeEdgeKey(quad[qi], quad[(qi + 1) % 4]))) {
+                    all_circ = false;
+                    break;
+                }
+            }
+            // Prefer pairing along oblique/meridian-diagonal chord when all 4 perimeter edges are circles
+            const duv_z = @abs(welded_verts.items[v].z - welded_verts.items[u].z);
+            const duv_xy = @sqrt(
+                (welded_verts.items[v].x - welded_verts.items[u].x) * (welded_verts.items[v].x - welded_verts.items[u].x) +
+                    (welded_verts.items[v].y - welded_verts.items[u].y) * (welded_verts.items[v].y - welded_verts.items[u].y),
+            );
+            if (all_circ and duv_z > 1e-4 and duv_xy > 1e-4) {
+                tris.items[ti].consumed = true;
+                tris.items[nb_t].consumed = true;
+                const loop = tmp.dupe(u32, &quad) catch return 0;
+                step_faces.append(tmp, .{
+                    .outer_loop = loop,
+                    .hole_loops = &[_][]u32{},
+                    .surface = .{ .sphere = .{ .sphere_group_idx = sg_idx, .same_sense = sg.same_sense } },
+                }) catch return 0;
+                paired = true;
+                break;
+            }
+        }
+        if (!paired) {
+            if (circle_edges.contains(surface_brep.makeEdgeKey(tv[0], tv[1])) and
+                circle_edges.contains(surface_brep.makeEdgeKey(tv[1], tv[2])) and
+                circle_edges.contains(surface_brep.makeEdgeKey(tv[2], tv[0])))
+            {
+                tris.items[ti].consumed = true;
+                const loop = tmp.dupe(u32, &tv) catch return 0;
+                step_faces.append(tmp, .{
+                    .outer_loop = loop,
+                    .hole_loops = &[_][]u32{},
+                    .surface = .{ .sphere = .{ .sphere_group_idx = sg_idx, .same_sense = sg.same_sense } },
+                }) catch return 0;
+            }
+        }
+    }
+
+    // 6B-Torus. Pair toroidal triangles across diagonal edge into quads whose 4 edges are exact CIRCLEs
+    for (0..n_tris) |ti| {
+        if (tris.items[ti].consumed) continue;
+        const tg_idx = tris.items[ti].torus_group orelse continue;
+        const tg = torus_groups.items[tg_idx];
+        const tv = tris.items[ti].v;
+
+        for (0..3) |ei| {
+            const u = tv[ei];
+            const v = tv[(ei + 1) % 3];
+            const opp0 = tv[(ei + 2) % 3];
+            const ek = surface_brep.makeEdgeKey(u, v);
+            // Diagonal chord is NOT in circle_edges
+            if (circle_edges.contains(ek)) continue;
+
+            const ref = tri_edge_map.get(ek) orelse continue;
+            if (ref.count != 2) continue;
+            const nb_t = if (ref.t0 == ti) ref.t1 else ref.t0;
+            if (nb_t >= n_tris or tris.items[nb_t].consumed) continue;
+            if (tris.items[nb_t].torus_group != tg_idx) continue;
+
+            const nv = tris.items[nb_t].v;
+            var opp1_opt: ?u32 = null;
+            for (0..3) |nei| {
+                if (nv[nei] == v and nv[(nei + 1) % 3] == u) {
+                    opp1_opt = nv[(nei + 2) % 3];
+                    break;
+                }
+            }
+            const opp1 = opp1_opt orelse continue;
+            if (opp1 == opp0) continue;
+
+            const quad = [4]u32{ opp0, u, opp1, v };
+            var valid_t_quad = true;
+            for (0..4) |qi| {
+                if (!circle_edges.contains(surface_brep.makeEdgeKey(quad[qi], quad[(qi + 1) % 4]))) {
+                    valid_t_quad = false;
+                    break;
+                }
+            }
+            if (valid_t_quad) {
+                tris.items[ti].consumed = true;
+                tris.items[nb_t].consumed = true;
+                const loop = tmp.dupe(u32, &quad) catch return 0;
+                step_faces.append(tmp, .{
+                    .outer_loop = loop,
+                    .hole_loops = &[_][]u32{},
+                    .surface = .{ .torus = .{ .torus_group_idx = tg_idx, .same_sense = tg.same_sense } },
+                }) catch return 0;
+                break;
+            }
+        }
+    }
+
     // 6C. Pair remaining smooth curved triangles into exact degree-(1,1) B_SPLINE_SURFACE_WITH_KNOTS quads,
     //     and emit any unpaired/clipped triangles as exact PLANE faces.
     for (0..n_tris) |ti| {
@@ -1281,7 +2114,7 @@ pub fn solid_export_step(solid_h: u64, out_buf: *std.ArrayList(u8)) u32 {
         var best_opp1: u32 = 0;
         var best_len_sq: f64 = 0.0;
 
-        if (tr.cyl_group == null) {
+        if (tr.cyl_group == null and tr.cone_group == null and tr.sphere_group == null and tr.torus_group == null) {
             for (0..3) |ei| {
                 const u = tv[ei];
                 const v = tv[(ei + 1) % 3];
@@ -1293,7 +2126,7 @@ pub fn solid_export_step(solid_h: u64, out_buf: *std.ArrayList(u8)) u32 {
                 if (ref.count != 2) continue;
                 const nb_t = if (ref.t0 == ti) ref.t1 else ref.t0;
                 if (nb_t >= n_tris or tris.items[nb_t].consumed) continue;
-                if (tris.items[nb_t].is_planar or tris.items[nb_t].cyl_group != null) continue;
+                if (tris.items[nb_t].is_planar or tris.items[nb_t].cyl_group != null or tris.items[nb_t].cone_group != null or tris.items[nb_t].sphere_group != null or tris.items[nb_t].torus_group != null) continue;
                 if (tris.items[nb_t].tid_hash != tr.tid_hash) continue;
 
                 const nv = tris.items[nb_t].v;
@@ -1401,25 +2234,78 @@ pub fn solid_export_step(solid_h: u64, out_buf: *std.ArrayList(u8)) u32 {
         out_buf.print(alloc, "#{d} = VERTEX_POINT('',#{d});\n", .{ vp_id, cp_id }) catch return 0;
     }
 
-    // 8. Emit shared CYLINDRICAL_SURFACE entities for any referenced CylGroups
+    // 8. Emit shared analytic surface entities (CYLINDRICAL / CONICAL / SPHERICAL / TOROIDAL)
     for (step_faces.items) |sf| {
-        if (sf.surface == .cylinder) {
-            const cg_idx = sf.surface.cylinder.cyl_group_idx;
-            if (cyl_groups.items[cg_idx].step_surf_id == 0) {
-                const cg = cyl_groups.items[cg_idx];
-                const id_pt = next_ent + 0;
-                const id_dn = next_ent + 1;
-                const id_dr = next_ent + 2;
-                const id_ax = next_ent + 3;
-                const id_cy = next_ent + 4;
-                next_ent += 5;
-                out_buf.print(alloc, "#{d} = CARTESIAN_POINT('',({d:.6},{d:.6},{d:.6}));\n", .{ id_pt, cg.axis_orig.x, cg.axis_orig.y, cg.axis_orig.z }) catch return 0;
-                out_buf.print(alloc, "#{d} = DIRECTION('',({d:.6},{d:.6},{d:.6}));\n", .{ id_dn, cg.axis_dir.x, cg.axis_dir.y, cg.axis_dir.z }) catch return 0;
-                out_buf.print(alloc, "#{d} = DIRECTION('',({d:.6},{d:.6},{d:.6}));\n", .{ id_dr, cg.ref_dir.x, cg.ref_dir.y, cg.ref_dir.z }) catch return 0;
-                out_buf.print(alloc, "#{d} = AXIS2_PLACEMENT_3D('',#{d},#{d},#{d});\n", .{ id_ax, id_pt, id_dn, id_dr }) catch return 0;
-                out_buf.print(alloc, "#{d} = CYLINDRICAL_SURFACE('',#{d},{d:.6});\n", .{ id_cy, id_ax, cg.radius }) catch return 0;
-                cyl_groups.items[cg_idx].step_surf_id = id_cy;
-            }
+        switch (sf.surface) {
+            .cylinder => |cy| {
+                if (cyl_groups.items[cy.cyl_group_idx].step_surf_id == 0) {
+                    const cg = cyl_groups.items[cy.cyl_group_idx];
+                    const id_pt = next_ent + 0;
+                    const id_dn = next_ent + 1;
+                    const id_dr = next_ent + 2;
+                    const id_ax = next_ent + 3;
+                    const id_cy = next_ent + 4;
+                    next_ent += 5;
+                    out_buf.print(alloc, "#{d} = CARTESIAN_POINT('',({d:.6},{d:.6},{d:.6}));\n", .{ id_pt, cg.axis_orig.x, cg.axis_orig.y, cg.axis_orig.z }) catch return 0;
+                    out_buf.print(alloc, "#{d} = DIRECTION('',({d:.6},{d:.6},{d:.6}));\n", .{ id_dn, cg.axis_dir.x, cg.axis_dir.y, cg.axis_dir.z }) catch return 0;
+                    out_buf.print(alloc, "#{d} = DIRECTION('',({d:.6},{d:.6},{d:.6}));\n", .{ id_dr, cg.ref_dir.x, cg.ref_dir.y, cg.ref_dir.z }) catch return 0;
+                    out_buf.print(alloc, "#{d} = AXIS2_PLACEMENT_3D('',#{d},#{d},#{d});\n", .{ id_ax, id_pt, id_dn, id_dr }) catch return 0;
+                    out_buf.print(alloc, "#{d} = CYLINDRICAL_SURFACE('',#{d},{d:.6});\n", .{ id_cy, id_ax, cg.radius }) catch return 0;
+                    cyl_groups.items[cy.cyl_group_idx].step_surf_id = id_cy;
+                }
+            },
+            .cone => |cn_s| {
+                if (cone_groups.items[cn_s.cone_group_idx].step_surf_id == 0) {
+                    const cn = cone_groups.items[cn_s.cone_group_idx];
+                    const id_pt = next_ent + 0;
+                    const id_dn = next_ent + 1;
+                    const id_dr = next_ent + 2;
+                    const id_ax = next_ent + 3;
+                    const id_cn = next_ent + 4;
+                    next_ent += 5;
+                    out_buf.print(alloc, "#{d} = CARTESIAN_POINT('',({d:.6},{d:.6},{d:.6}));\n", .{ id_pt, cn.axis_orig.x, cn.axis_orig.y, cn.axis_orig.z }) catch return 0;
+                    out_buf.print(alloc, "#{d} = DIRECTION('',({d:.6},{d:.6},{d:.6}));\n", .{ id_dn, cn.axis_dir.x, cn.axis_dir.y, cn.axis_dir.z }) catch return 0;
+                    out_buf.print(alloc, "#{d} = DIRECTION('',({d:.6},{d:.6},{d:.6}));\n", .{ id_dr, cn.ref_dir.x, cn.ref_dir.y, cn.ref_dir.z }) catch return 0;
+                    out_buf.print(alloc, "#{d} = AXIS2_PLACEMENT_3D('',#{d},#{d},#{d});\n", .{ id_ax, id_pt, id_dn, id_dr }) catch return 0;
+                    out_buf.print(alloc, "#{d} = CONICAL_SURFACE('',#{d},{d:.6},{d:.8});\n", .{ id_cn, id_ax, cn.base_radius, cn.semi_angle }) catch return 0;
+                    cone_groups.items[cn_s.cone_group_idx].step_surf_id = id_cn;
+                }
+            },
+            .sphere => |sp_s| {
+                if (sphere_groups.items[sp_s.sphere_group_idx].step_surf_id == 0) {
+                    const sg = sphere_groups.items[sp_s.sphere_group_idx];
+                    const id_pt = next_ent + 0;
+                    const id_dn = next_ent + 1;
+                    const id_dr = next_ent + 2;
+                    const id_ax = next_ent + 3;
+                    const id_sp = next_ent + 4;
+                    next_ent += 5;
+                    out_buf.print(alloc, "#{d} = CARTESIAN_POINT('',({d:.6},{d:.6},{d:.6}));\n", .{ id_pt, sg.center.x, sg.center.y, sg.center.z }) catch return 0;
+                    out_buf.print(alloc, "#{d} = DIRECTION('',(0.0,0.0,1.0));\n", .{id_dn}) catch return 0;
+                    out_buf.print(alloc, "#{d} = DIRECTION('',(1.0,0.0,0.0));\n", .{id_dr}) catch return 0;
+                    out_buf.print(alloc, "#{d} = AXIS2_PLACEMENT_3D('',#{d},#{d},#{d});\n", .{ id_ax, id_pt, id_dn, id_dr }) catch return 0;
+                    out_buf.print(alloc, "#{d} = SPHERICAL_SURFACE('',#{d},{d:.6});\n", .{ id_sp, id_ax, sg.radius }) catch return 0;
+                    sphere_groups.items[sp_s.sphere_group_idx].step_surf_id = id_sp;
+                }
+            },
+            .torus => |to_s| {
+                if (torus_groups.items[to_s.torus_group_idx].step_surf_id == 0) {
+                    const tg = torus_groups.items[to_s.torus_group_idx];
+                    const id_pt = next_ent + 0;
+                    const id_dn = next_ent + 1;
+                    const id_dr = next_ent + 2;
+                    const id_ax = next_ent + 3;
+                    const id_tr = next_ent + 4;
+                    next_ent += 5;
+                    out_buf.print(alloc, "#{d} = CARTESIAN_POINT('',({d:.6},{d:.6},{d:.6}));\n", .{ id_pt, tg.axis_orig.x, tg.axis_orig.y, tg.axis_orig.z }) catch return 0;
+                    out_buf.print(alloc, "#{d} = DIRECTION('',({d:.6},{d:.6},{d:.6}));\n", .{ id_dn, tg.axis_dir.x, tg.axis_dir.y, tg.axis_dir.z }) catch return 0;
+                    out_buf.print(alloc, "#{d} = DIRECTION('',({d:.6},{d:.6},{d:.6}));\n", .{ id_dr, tg.ref_dir.x, tg.ref_dir.y, tg.ref_dir.z }) catch return 0;
+                    out_buf.print(alloc, "#{d} = AXIS2_PLACEMENT_3D('',#{d},#{d},#{d});\n", .{ id_ax, id_pt, id_dn, id_dr }) catch return 0;
+                    out_buf.print(alloc, "#{d} = TOROIDAL_SURFACE('',#{d},{d:.6},{d:.6});\n", .{ id_tr, id_ax, tg.major_radius, tg.minor_radius }) catch return 0;
+                    torus_groups.items[to_s.torus_group_idx].step_surf_id = id_tr;
+                }
+            },
+            else => {},
         }
     }
 
@@ -1569,6 +2455,18 @@ pub fn solid_export_step(solid_h: u64, out_buf: *std.ArrayList(u8)) u32 {
             .cylinder => |cy| {
                 id_surf = cyl_groups.items[cy.cyl_group_idx].step_surf_id;
                 same_sense_str = if (cy.same_sense) ".T." else ".F.";
+            },
+            .cone => |cn_s| {
+                id_surf = cone_groups.items[cn_s.cone_group_idx].step_surf_id;
+                same_sense_str = if (cn_s.same_sense) ".T." else ".F.";
+            },
+            .sphere => |sp_s| {
+                id_surf = sphere_groups.items[sp_s.sphere_group_idx].step_surf_id;
+                same_sense_str = if (sp_s.same_sense) ".T." else ".F.";
+            },
+            .torus => |to_s| {
+                id_surf = torus_groups.items[to_s.torus_group_idx].step_surf_id;
+                same_sense_str = if (to_s.same_sense) ".T." else ".F.";
             },
             .bspline_quad => |bq| {
                 id_surf = next_ent;
@@ -1906,4 +2804,112 @@ test "Merged-face, analytic CYLINDRICAL_SURFACE + CIRCLE, and non-truncating >1M
     const exported_slice = getStepPtr()[0..dense_step_len];
     try std.testing.expect(std.mem.endsWith(u8, exported_slice, "ENDSEC;\nEND-ISO-10303-21;\n"));
     try std.testing.expect(std.mem.indexOf(u8, exported_slice, "B_SPLINE_SURFACE_WITH_KNOTS(") != null);
+}
+
+test "Analytic STEP AP214 emission for CONICAL_SURFACE, SPHERICAL_SURFACE, and TOROIDAL_SURFACE" {
+    const alloc = std.testing.allocator;
+    memory_map.initControlBlock();
+    defer freeDynamicTessBuffer();
+
+    const frame_p0 = Vec3d.zero();
+    const frame_e1 = Vec3d.init(1.0, 0.0, 0.0);
+    const frame_e2 = Vec3d.init(0.0, 0.0, 1.0);
+    const ax_orig = Vec3d.zero();
+    const ax_dir = Vec3d.init(0.0, 0.0, 1.0);
+
+    var step_buf: std.ArrayList(u8) = .empty;
+    defer step_buf.deinit(alloc);
+
+    // 1. Cone frustum via revolveProfileLoops -> must emit CONICAL_SURFACE + CIRCLE + PLANE
+    {
+        const cone_pts = [_]surface_brep.ProfileEdgeSample2D{
+            .{ .u = 0.0, .v = 0.0, .curve_hash = 101 },
+            .{ .u = 12.0, .v = 0.0, .curve_hash = 102 },
+            .{ .u = 6.0, .v = 18.0, .curve_hash = 103 },
+            .{ .u = 0.0, .v = 18.0, .curve_hash = 104 },
+        };
+        const h_cone = try surface_brep.revolveProfileLoops(
+            alloc,
+            9201,
+            9201,
+            frame_p0,
+            frame_e1,
+            frame_e2,
+            .{ .wire_id = "cone", .is_hole = false, .points = &cone_pts },
+            ax_orig,
+            ax_dir,
+            2.0 * std.math.pi,
+            24,
+        );
+        defer surface_brep.solid_free(h_cone);
+
+        const len_c = solid_export_step(h_cone, &step_buf);
+        try std.testing.expect(len_c > 200);
+        try std.testing.expect(std.mem.indexOf(u8, step_buf.items, "CONICAL_SURFACE(") != null);
+        try std.testing.expect(std.mem.indexOf(u8, step_buf.items, "CIRCLE(") != null);
+    }
+
+    // 2. Sphere via semicircular revolveProfileLoops -> must emit SPHERICAL_SURFACE + CIRCLE
+    {
+        const n_lat: usize = 16;
+        var sph_pts: [n_lat + 1]surface_brep.ProfileEdgeSample2D = undefined;
+        for (0..(n_lat + 1)) |i| {
+            const phi = -0.5 * std.math.pi + (std.math.pi * @as(f64, @floatFromInt(i))) / @as(f64, @floatFromInt(n_lat));
+            const r_xy = 10.0 * @cos(phi);
+            const z_v = 10.0 * @sin(phi);
+            sph_pts[i] = .{ .u = @max(0.0, r_xy), .v = z_v, .curve_hash = 201 };
+        }
+        const h_sph = try surface_brep.revolveProfileLoops(
+            alloc,
+            9202,
+            9202,
+            frame_p0,
+            frame_e1,
+            frame_e2,
+            .{ .wire_id = "sphere", .is_hole = false, .points = &sph_pts },
+            ax_orig,
+            ax_dir,
+            2.0 * std.math.pi,
+            24,
+        );
+        defer surface_brep.solid_free(h_sph);
+
+        const len_s = solid_export_step(h_sph, &step_buf);
+        try std.testing.expect(len_s > 200);
+        try std.testing.expect(std.mem.indexOf(u8, step_buf.items, "SPHERICAL_SURFACE(") != null);
+        try std.testing.expect(std.mem.indexOf(u8, step_buf.items, "CIRCLE(") != null);
+    }
+
+    // 3. Torus via circular revolveProfileLoops -> must emit TOROIDAL_SURFACE + CIRCLE
+    {
+        const n_tube: usize = 16;
+        var tor_pts: [n_tube]surface_brep.ProfileEdgeSample2D = undefined;
+        for (0..n_tube) |i| {
+            const th = (2.0 * std.math.pi * @as(f64, @floatFromInt(i))) / @as(f64, @floatFromInt(n_tube));
+            tor_pts[i] = .{
+                .u = 18.0 + 4.0 * @cos(th),
+                .v = 4.0 * @sin(th),
+                .curve_hash = 301,
+            };
+        }
+        const h_tor = try surface_brep.revolveProfileLoops(
+            alloc,
+            9203,
+            9203,
+            frame_p0,
+            frame_e1,
+            frame_e2,
+            .{ .wire_id = "torus", .is_hole = false, .points = &tor_pts },
+            ax_orig,
+            ax_dir,
+            2.0 * std.math.pi,
+            24,
+        );
+        defer surface_brep.solid_free(h_tor);
+
+        const len_t = solid_export_step(h_tor, &step_buf);
+        try std.testing.expect(len_t > 200);
+        try std.testing.expect(std.mem.indexOf(u8, step_buf.items, "TOROIDAL_SURFACE(") != null);
+        try std.testing.expect(std.mem.indexOf(u8, step_buf.items, "CIRCLE(") != null);
+    }
 }

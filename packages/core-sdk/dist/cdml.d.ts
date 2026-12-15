@@ -5,13 +5,21 @@
  * <surface>, <curve>, <point>, <region>, <brep>, <implicit>, <csg>, <repeat>,
  * <compose>, <transform>, <assert>, <probe>, and <exports>.
  */
+export interface ExportCdmlOptions {
+    format?: 'stl' | 'step';
+    ascii?: boolean;
+    importsMap?: Record<string, string>;
+}
 export declare class CdmlEvaluationResult {
     readonly status: number;
     readonly diagnostic: string;
     readonly probes: Map<string, number>;
     private readonly stepData;
     private readonly stlData;
-    constructor(status: number, diagnostic: string, probes: Map<string, number>, stepData: string, stlData: Uint8Array);
+    readonly vertexCount: number;
+    readonly triangleCount: number;
+    readonly bbox: [number, number, number, number, number, number];
+    constructor(status: number, diagnostic: string, probes: Map<string, number>, stepData: string, stlData: Uint8Array, vertexCount?: number, triangleCount?: number, bbox?: [number, number, number, number, number, number]);
     probe(probeId: string): number;
     toStep(): string;
     to_step(): string;
@@ -755,7 +763,8 @@ export declare function cdml(units?: string, linearTol?: string, angularTol?: st
  * Universal CDML Evaluator.
  * Evaluates CDML v1.0 XML strings natively in Node.js via WebAssembly.
  */
-export declare function evalCDML(xmlString: string, importsMap?: Record<string, string>): Promise<CdmlEvaluationResult>;
+export declare function evalCDML(xmlString: string, importsMap?: Record<string, string>, exportOpts?: ExportCdmlOptions): Promise<CdmlEvaluationResult>;
+export declare function exportCDML(xmlString: string, options: ExportCdmlOptions): Promise<CdmlEvaluationResult>;
 export declare const eval_cdml: typeof evalCDML;
 export {};
 //# sourceMappingURL=cdml.d.ts.map

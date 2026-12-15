@@ -2657,6 +2657,46 @@ cad_status_t cad_datum_axis(
     cad_datum_axis_t* out_axis
 );
 
+/* ------------------------------------------------------------------------- */
+/* Bidirectional Solver Field Buffer ABI v1 (SharedArrayBuffer @ 0x1F0000)   */
+/* ------------------------------------------------------------------------- */
+#define CAD_FIELD_BUFFER_OFFSET    0x1F0000U
+#define CAD_FIELD_BUFFER_MAX_BYTES 0x200000U /* 2 MiB (0x1F0000 .. 0x3F0000) */
+#define CAD_FIELD_MAGIC_OCFD       0x4446434FU /* "OCFD" little-endian */
+#define CAD_FIELD_ABI_VERSION_1    1U
+#define CAD_FIELD_DTYPE_F32        0U
+#define CAD_FIELD_DTYPE_F64        1U
+#define CAD_FIELD_FLAG_HAS_BBOX    (1U << 0)
+#define CAD_FIELD_FLAG_READY       (1U << 1)
+
+/**
+ * @brief Fixed 64-byte header at offset 0 of a Bidirectional Solver Field Slot.
+ *
+ * When the first 4 bytes at CAD_FIELD_BUFFER_OFFSET equal CAD_FIELD_MAGIC_OCFD
+ * and version == CAD_FIELD_ABI_VERSION_1, the OpenCAD kernel reads grid
+ * dimensions, dtype (float32 or float64), bounding box, and payload_offset
+ * from this header. Otherwise it falls back cleanly to legacy raw float32 grids.
+ */
+typedef struct cad_field_slot_header_s {
+    uint32_t magic;          /* 0x00: CAD_FIELD_MAGIC_OCFD ("OCFD") */
+    uint16_t version;        /* 0x04: CAD_FIELD_ABI_VERSION_1 (1) */
+    uint16_t dtype;          /* 0x06: 0 = float32, 1 = float64 */
+    uint32_t grid_x;         /* 0x08: voxel samples along X (>= 2) */
+    uint32_t grid_y;         /* 0x0C: voxel samples along Y (>= 2) */
+    uint32_t grid_z;         /* 0x10: voxel samples along Z (>= 2) */
+    uint32_t payload_offset; /* 0x14: byte offset from slot base (>= 64, 8B aligned) */
+    uint32_t flags;          /* 0x18: CAD_FIELD_FLAG_HAS_BBOX | CAD_FIELD_FLAG_READY */
+    uint32_t generation;     /* 0x1C: monotonic atomic generation sequence counter */
+    float    min_x;          /* 0x20: domain minimum X (mm) */
+    float    min_y;          /* 0x24: domain minimum Y (mm) */
+    float    min_z;          /* 0x28: domain minimum Z (mm) */
+    float    max_x;          /* 0x2C: domain maximum X (mm) */
+    float    max_y;          /* 0x30: domain maximum Y (mm) */
+    float    max_z;          /* 0x34: domain maximum Z (mm) */
+    uint32_t semantic;       /* 0x38: 0=scalar, 1=temp, 2=von_mises_stress, 3=disp */
+    uint32_t reserved;       /* 0x3C: reserved (0) */
+} cad_field_slot_header_t;
+
 #ifdef __cplusplus
 }
 #endif
