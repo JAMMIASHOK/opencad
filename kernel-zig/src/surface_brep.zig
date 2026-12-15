@@ -4175,173 +4175,6 @@ fn getCsgSeamTargetEdge(other_h: u64) f64 {
     return 1.5;
 }
 
-fn csgPosLessThan(a: Vec3d, b: Vec3d) bool {
-    if (a.x != b.x) return a.x < b.x;
-    if (a.y != b.y) return a.y < b.y;
-    return a.z < b.z;
-}
-
-fn clipAndEmitCsgTriangle(
-    out: *BRepSolid,
-    allocator: std.mem.Allocator,
-    weld_map: *std.AutoHashMap(u64, u32),
-    v0: CsgVertData,
-    s0: f64,
-    v1: CsgVertData,
-    s1: f64,
-    v2: CsgVertData,
-    s2: f64,
-    other_h: u64,
-    sign_mul: f64,
-    collar: f64,
-    h_seam: f64,
-    max_depth: u8,
-    invert: bool,
-    tid: TopoId,
-    curv: FaceCurvature,
-    depth: u8,
-) !void {
-    if (other_h == 0) {
-        try addWeldedCsgTriangle(out, allocator, weld_map, v0, v1, v2, invert, tid, curv);
-        return;
-    }
-
-    const k0 = s0 >= 0.0;
-    const k1 = s1 >= 0.0;
-    const k2 = s2 >= 0.0;
-    const kept_count: u8 = @as(u8, @intFromBool(k0)) + @as(u8, @intFromBool(k1)) + @as(u8, @intFromBool(k2));
-
-    const l0 = vec3LenSq(v1.pos.sub(v0.pos));
-    const l1 = vec3LenSq(v2.pos.sub(v1.pos));
-    const l2 = vec3LenSq(v0.pos.sub(v2.pos));
-    const max_edge_sq = @max(l0, @max(l1, l2));
-    const max_edge = @sqrt(max_edge_sq);
-
-    const under_budget = out.indices.items.len < 450_000;
-
-    var do_bisect = false;
-    if (depth < max_depth and under_budget) {
-        if (kept_count == 1 or kept_count == 2) {
-            do_bisect = max_edge > h_seam;
-        } else if (max_edge > h_seam * 1.15) {
-            const bmin = Vec3d.init(
-                @min(v0.pos.x, @min(v1.pos.x, v2.pos.x)),
-                @min(v0.pos.y, @min(v1.pos.y, v2.pos.y)),
-                @min(v0.pos.z, @min(v1.pos.z, v2.pos.z)),
-            );
-            const bmax = Vec3d.init(
-                @max(v0.pos.x, @max(v1.pos.x, v2.pos.x)),
-                @max(v0.pos.y, @max(v1.pos.y, v2.pos.y)),
-                @max(v0.pos.z, @max(v1.pos.z, v2.pos.z)),
-            );
-            do_bisect = evalSolidBoxCanStraddleZero(other_h, bmin, bmax, collar);
-        }
-    }
-
-    if (do_bisect) {
-        // Canonical tie-breaking when edge lengths match so shared edges across triangles bisect consistently
-        const tie_tol = 1e-12 * max_edge_sq;
-        const m0_a = if (csgPosLessThan(v0.pos, v1.pos)) v0.pos else v1.pos;
-        const m0_b = if (csgPosLessThan(v0.pos, v1.pos)) v1.pos else v0.pos;
-        const m1_a = if (csgPosLessThan(v1.pos, v2.pos)) v1.pos else v2.pos;
-        const m1_b = if (csgPosLessThan(v1.pos, v2.pos)) v2.pos else v1.pos;
-        const m2_a = if (csgPosLessThan(v2.pos, v0.pos)) v2.pos else v0.pos;
-        const m2_b = if (csgPosLessThan(v2.pos, v0.pos)) v0.pos else v2.pos;
-
-        var split_edge: u8 = 0;
-        var best_l = l0;
-        var best_a = m0_a;
-        var best_b = m0_b;
-        if (l1 > best_l + tie_tol or (@abs(l1 - best_l) <= tie_tol and (csgPosLessThan(m1_a, best_a) or (m1_a.x == best_a.x and m1_a.y == best_a.y and m1_a.z == best_a.z and csgPosLessThan(m1_b, best_b))))) {
-            split_edge = 1;
-            best_l = l1;
-            best_a = m1_a;
-            best_b = m1_b;
-        }
-        if (l2 > best_l + tie_tol or (@abs(l2 - best_l) <= tie_tol and (csgPosLessThan(m2_a, best_a) or (m2_a.x == best_a.x and m2_a.y == best_a.y and m2_a.z == best_a.z and csgPosLessThan(m2_b, best_b))))) {
-            split_edge = 2;
-        }
-
-        if (split_edge == 0) {
-            const vm = CsgVertData{
-                .pos = v0.pos.add(v1.pos).scale(0.5),
-                .nrm = v0.nrm.add(v1.nrm).normalize(),
-            };
-            const sm = sign_mul * evalSolidSignedDistance(other_h, vm.pos) + collar;
-            try clipAndEmitCsgTriangle(out, allocator, weld_map, v0, s0, vm, sm, v2, s2, other_h, sign_mul, collar, h_seam, max_depth, invert, tid, curv, depth + 1);
-            try clipAndEmitCsgTriangle(out, allocator, weld_map, vm, sm, v1, s1, v2, s2, other_h, sign_mul, collar, h_seam, max_depth, invert, tid, curv, depth + 1);
-        } else if (split_edge == 1) {
-            const vm = CsgVertData{
-                .pos = v1.pos.add(v2.pos).scale(0.5),
-                .nrm = v1.nrm.add(v2.nrm).normalize(),
-            };
-            const sm = sign_mul * evalSolidSignedDistance(other_h, vm.pos) + collar;
-            try clipAndEmitCsgTriangle(out, allocator, weld_map, v0, s0, v1, s1, vm, sm, other_h, sign_mul, collar, h_seam, max_depth, invert, tid, curv, depth + 1);
-            try clipAndEmitCsgTriangle(out, allocator, weld_map, v0, s0, vm, sm, v2, s2, other_h, sign_mul, collar, h_seam, max_depth, invert, tid, curv, depth + 1);
-        } else {
-            const vm = CsgVertData{
-                .pos = v2.pos.add(v0.pos).scale(0.5),
-                .nrm = v2.nrm.add(v0.nrm).normalize(),
-            };
-            const sm = sign_mul * evalSolidSignedDistance(other_h, vm.pos) + collar;
-            try clipAndEmitCsgTriangle(out, allocator, weld_map, v0, s0, v1, s1, vm, sm, other_h, sign_mul, collar, h_seam, max_depth, invert, tid, curv, depth + 1);
-            try clipAndEmitCsgTriangle(out, allocator, weld_map, vm, sm, v1, s1, v2, s2, other_h, sign_mul, collar, h_seam, max_depth, invert, tid, curv, depth + 1);
-        }
-        return;
-    }
-
-    if (kept_count == 3 or kept_count == 0) {
-        if (kept_count == 3) {
-            try addWeldedCsgTriangle(out, allocator, weld_map, v0, v1, v2, invert, tid, curv);
-        }
-        return;
-    }
-
-    const verts = [3]CsgVertData{ v0, v1, v2 };
-    const s_vals = [3]f64{ s0, s1, s2 };
-
-    if (kept_count == 1) {
-        // Rotate (a, b, c) cyclically so `a` is the single kept vertex (s[a] >= 0, s[b] < 0, s[c] < 0)
-        const a: usize = if (k0) 0 else if (k1) 1 else 2;
-        const b: usize = (a + 1) % 3;
-        const c: usize = (a + 2) % 3;
-
-        const m_ab = findEdgeZeroCrossing(other_h, verts[a], s_vals[a], verts[b], s_vals[b], sign_mul, collar);
-        const m_ca = findEdgeZeroCrossing(other_h, verts[c], s_vals[c], verts[a], s_vals[a], sign_mul, collar);
-        try addWeldedCsgTriangle(out, allocator, weld_map, verts[a], m_ab, m_ca, invert, tid, curv);
-    } else {
-        // kept_count == 2: Rotate (a, b, c) cyclically so `a` and `b` are kept and `c` is discarded
-        const c: usize = if (!k2) 2 else if (!k0) 0 else 1;
-        const a: usize = (c + 1) % 3;
-        const b: usize = (c + 2) % 3;
-
-        const m_bc = findEdgeZeroCrossing(other_h, verts[b], s_vals[b], verts[c], s_vals[c], sign_mul, collar);
-        const m_ca = findEdgeZeroCrossing(other_h, verts[c], s_vals[c], verts[a], s_vals[a], sign_mul, collar);
-
-        // Choose whichever interior quad diagonal ((a, m_bc) vs (b, m_ca)) maximizes minimum triangle quality Q
-        const parent_n = verts[1].pos.sub(verts[0].pos).cross(verts[2].pos.sub(verts[0].pos));
-        const q_diag_a = @min(
-            triQuality3D(verts[a].pos, verts[b].pos, m_bc.pos),
-            triQuality3D(verts[a].pos, m_bc.pos, m_ca.pos),
-        );
-        const q_diag_b = @min(
-            triQuality3D(verts[a].pos, verts[b].pos, m_ca.pos),
-            triQuality3D(verts[b].pos, m_bc.pos, m_ca.pos),
-        );
-        const nb1 = verts[b].pos.sub(verts[a].pos).cross(m_ca.pos.sub(verts[a].pos));
-        const nb2 = m_bc.pos.sub(verts[b].pos).cross(m_ca.pos.sub(verts[b].pos));
-        const diag_b_valid = (nb1.dot(parent_n) >= 0.0 and nb2.dot(parent_n) >= 0.0);
-
-        if (diag_b_valid and q_diag_b > q_diag_a + 1e-4) {
-            try addWeldedCsgTriangle(out, allocator, weld_map, verts[a], verts[b], m_ca, invert, tid, curv);
-            try addWeldedCsgTriangle(out, allocator, weld_map, verts[b], m_bc, m_ca, invert, tid, curv);
-        } else {
-            try addWeldedCsgTriangle(out, allocator, weld_map, verts[a], verts[b], m_bc, invert, tid, curv);
-            try addWeldedCsgTriangle(out, allocator, weld_map, verts[a], m_bc, m_ca, invert, tid, curv);
-        }
-    }
-}
-
 pub const DegenerateContactKind = enum {
     none,
     coplanar_overlap,
@@ -4641,8 +4474,335 @@ pub fn detectDegenerateBooleanContact(lm: *const BRepSolid, rm: *const BRepSolid
     return .none;
 }
 
+const CsgWorkTri = struct {
+    v0: u32,
+    v1: u32,
+    v2: u32,
+    tid: TopoId,
+    curv: FaceCurvature,
+};
+
+fn makeCanonPosEdgeKey(a: u32, b: u32) u64 {
+    const lo = @min(a, b);
+    const hi = @max(a, b);
+    return (@as(u64, lo) << 32) | @as(u64, hi);
+}
+
+/// Refines a B-Rep/Implicit operand conformally via multi-round Red-Green edge bisection around the
+/// zero-level intersection surface `F_other = 0` so neighboring faces share every split vertex
+/// (zero T-junctions), then clips straddling triangles using a shared per-edge crossing cache.
+fn refineAndClipCsgOperand(
+    out: *BRepSolid,
+    allocator: std.mem.Allocator,
+    weld_map: *std.AutoHashMap(u64, u32),
+    src: *const BRepSolid,
+    other_h: u64,
+    sign_mul: f64,
+    collar: f64,
+    h_seam: f64,
+    max_depth: u8,
+    invert: bool,
+    nrm_scale: f64,
+    solid_id: u32,
+    default_face_tag: u32,
+) !void {
+    const src_tri_count = src.indices.items.len / 3;
+    if (src_tri_count == 0 or src.vertices.items.len == 0) return;
+
+    var verts: std.ArrayList(Vec3d) = .empty;
+    defer verts.deinit(allocator);
+    var nrms: std.ArrayList(Vec3d) = .empty;
+    defer nrms.deinit(allocator);
+    var pos_ids: std.ArrayList(u32) = .empty;
+    defer pos_ids.deinit(allocator);
+    var s_vals: std.ArrayList(f64) = .empty;
+    defer s_vals.deinit(allocator);
+
+    var pos_map = std.AutoHashMap(u64, u32).init(allocator);
+    defer pos_map.deinit();
+    var next_pos_id: u32 = 0;
+
+    try verts.ensureTotalCapacity(allocator, src.vertices.items.len);
+    try nrms.ensureTotalCapacity(allocator, src.vertices.items.len);
+    try pos_ids.ensureTotalCapacity(allocator, src.vertices.items.len);
+    try s_vals.ensureTotalCapacity(allocator, src.vertices.items.len);
+
+    for (src.vertices.items, 0..) |vp, vi| {
+        try verts.append(allocator, vp);
+        const vn = if (vi < src.normals.items.len) src.normals.items[vi].scale(nrm_scale) else Vec3d.init(0, 0, 1);
+        try nrms.append(allocator, vn);
+        const pk = hashPosOnlyKey(vp);
+        const pid = if (pos_map.get(pk)) |existing| existing else blk: {
+            const p_new = next_pos_id;
+            next_pos_id += 1;
+            try pos_map.put(pk, p_new);
+            break :blk p_new;
+        };
+        try pos_ids.append(allocator, pid);
+        const sv = if (other_h != 0)
+            sign_mul * evalSolidSignedDistance(other_h, vp) + collar
+        else
+            1.0;
+        try s_vals.append(allocator, sv);
+    }
+
+    var tris: std.ArrayList(CsgWorkTri) = .empty;
+    defer tris.deinit(allocator);
+    try tris.ensureTotalCapacity(allocator, src_tri_count);
+    for (0..src_tri_count) |t| {
+        const v_i0 = src.indices.items[t * 3 + 0];
+        const v_i1 = src.indices.items[t * 3 + 1];
+        const v_i2 = src.indices.items[t * 3 + 2];
+        if (v_i0 == v_i1 or v_i1 == v_i2 or v_i2 == v_i0) continue;
+        const tid = if (t < src.triangle_to_topo_id.items.len)
+            src.triangle_to_topo_id.items[t]
+        else
+            makeTopoId(solid_id, SUBSHAPE_FACE, default_face_tag);
+        const curv = src.getCurvature(t);
+        try tris.append(allocator, .{ .v0 = v_i0, .v1 = v_i1, .v2 = v_i2, .tid = tid, .curv = curv });
+    }
+
+    if (other_h != 0 and tris.items.len < 160_000) {
+        const SplitEdgeInfo = struct {
+            pos_id: u32,
+            pos: Vec3d,
+            s: f64,
+        };
+        var edge_mid_map = std.AutoHashMap(u64, SplitEdgeInfo).init(allocator);
+        defer edge_mid_map.deinit();
+
+        const max_rounds: usize = @min(@as(usize, max_depth), 8);
+        const h_edge_thresh = @max(0.25, h_seam * 0.65);
+
+        for (0..max_rounds) |_| {
+            if (tris.items.len >= 160_000 or out.indices.items.len >= 420_000) break;
+            edge_mid_map.clearRetainingCapacity();
+
+            // 1. Mark edges of all triangles straddling F_other = 0 with length > h_seam
+            for (tris.items) |tri| {
+                const p0 = verts.items[tri.v0];
+                const p1 = verts.items[tri.v1];
+                const p2 = verts.items[tri.v2];
+                const l0 = @sqrt(vec3LenSq(p1.sub(p0)));
+                const l1 = @sqrt(vec3LenSq(p2.sub(p1)));
+                const l2 = @sqrt(vec3LenSq(p0.sub(p2)));
+                const max_edge = @max(l0, @max(l1, l2));
+                if (max_edge <= h_seam) continue;
+
+                const s0 = s_vals.items[tri.v0];
+                const s1 = s_vals.items[tri.v1];
+                const s2 = s_vals.items[tri.v2];
+                const k0 = s0 >= 0.0;
+                const k1 = s1 >= 0.0;
+                const k2 = s2 >= 0.0;
+                const kept_count: u8 = @as(u8, @intFromBool(k0)) + @as(u8, @intFromBool(k1)) + @as(u8, @intFromBool(k2));
+
+                var straddles = (kept_count == 1 or kept_count == 2);
+                if (!straddles and max_edge > h_seam * 1.15) {
+                    const bmin = Vec3d.init(@min(p0.x, @min(p1.x, p2.x)), @min(p0.y, @min(p1.y, p2.y)), @min(p0.z, @min(p1.z, p2.z)));
+                    const bmax = Vec3d.init(@max(p0.x, @max(p1.x, p2.x)), @max(p0.y, @max(p1.y, p2.y)), @max(p0.z, @max(p1.z, p2.z)));
+                    straddles = evalSolidBoxCanStraddleZero(other_h, bmin, bmax, collar);
+                }
+                if (!straddles) continue;
+
+                const e_lens = [3]f64{ l0, l1, l2 };
+                const e_pids = [3][2]u32{
+                    .{ pos_ids.items[tri.v0], pos_ids.items[tri.v1] },
+                    .{ pos_ids.items[tri.v1], pos_ids.items[tri.v2] },
+                    .{ pos_ids.items[tri.v2], pos_ids.items[tri.v0] },
+                };
+                const e_pts = [3][2]Vec3d{
+                    .{ p0, p1 },
+                    .{ p1, p2 },
+                    .{ p2, p0 },
+                };
+                for (0..3) |ei| {
+                    if (e_lens[ei] < h_edge_thresh and e_lens[ei] < 0.72 * max_edge) continue;
+                    const pid_a = e_pids[ei][0];
+                    const pid_b = e_pids[ei][1];
+                    if (pid_a == pid_b) continue;
+                    const ek = makeCanonPosEdgeKey(pid_a, pid_b);
+                    if (!edge_mid_map.contains(ek)) {
+                        const mid_pos = e_pts[ei][0].add(e_pts[ei][1]).scale(0.5);
+                        const pk = hashPosOnlyKey(mid_pos);
+                        const mpid = if (pos_map.get(pk)) |ex| ex else blk: {
+                            const np = next_pos_id;
+                            next_pos_id += 1;
+                            try pos_map.put(pk, np);
+                            break :blk np;
+                        };
+                        const sm = sign_mul * evalSolidSignedDistance(other_h, mid_pos) + collar;
+                        try edge_mid_map.put(ek, .{ .pos_id = mpid, .pos = mid_pos, .s = sm });
+                    }
+                }
+            }
+
+            if (edge_mid_map.count() == 0) break;
+
+            // 2. Apply conformal Red-Green splits across ALL triangles touching any marked edge
+            var next_tris: std.ArrayList(CsgWorkTri) = .empty;
+            errdefer next_tris.deinit(allocator);
+            try next_tris.ensureTotalCapacity(allocator, tris.items.len + edge_mid_map.count() * 2);
+
+            for (tris.items) |tri| {
+                const pids = [3]u32{ pos_ids.items[tri.v0], pos_ids.items[tri.v1], pos_ids.items[tri.v2] };
+                const verts_i = [3]u32{ tri.v0, tri.v1, tri.v2 };
+
+                var m_idx: [3]?u32 = .{ null, null, null };
+                var split_mask: u8 = 0;
+                for (0..3) |ei| {
+                    const pa = pids[ei];
+                    const pb = pids[(ei + 1) % 3];
+                    if (pa == pb) continue;
+                    const ek = makeCanonPosEdgeKey(pa, pb);
+                    if (edge_mid_map.get(ek)) |info| {
+                        const va = verts_i[ei];
+                        const vb = verts_i[(ei + 1) % 3];
+                        const mid_v: u32 = @intCast(verts.items.len);
+                        const mid_n = nrms.items[va].add(nrms.items[vb]).normalize();
+                        try verts.append(allocator, info.pos);
+                        try nrms.append(allocator, mid_n);
+                        try pos_ids.append(allocator, info.pos_id);
+                        try s_vals.append(allocator, info.s);
+                        m_idx[ei] = mid_v;
+                        split_mask |= (@as(u8, 1) << @intCast(ei));
+                    }
+                }
+
+                const split_cnt = @popCount(split_mask);
+                if (split_cnt == 0) {
+                    try next_tris.append(allocator, tri);
+                } else if (split_cnt == 3) {
+                    // Red 1 -> 4 regular subdivision
+                    const m0 = m_idx[0].?;
+                    const m1 = m_idx[1].?;
+                    const m2 = m_idx[2].?;
+                    try next_tris.append(allocator, .{ .v0 = tri.v0, .v1 = m0, .v2 = m2, .tid = tri.tid, .curv = tri.curv });
+                    try next_tris.append(allocator, .{ .v0 = m0, .v1 = tri.v1, .v2 = m1, .tid = tri.tid, .curv = tri.curv });
+                    try next_tris.append(allocator, .{ .v0 = m2, .v1 = m1, .v2 = tri.v2, .tid = tri.tid, .curv = tri.curv });
+                    try next_tris.append(allocator, .{ .v0 = m0, .v1 = m1, .v2 = m2, .tid = tri.tid, .curv = tri.curv });
+                } else if (split_cnt == 1) {
+                    // Green 1 -> 2 conformal closure on neighbor triangle
+                    const ei: usize = if (m_idx[0] != null) 0 else if (m_idx[1] != null) 1 else 2;
+                    const a = verts_i[ei];
+                    const b = verts_i[(ei + 1) % 3];
+                    const c = verts_i[(ei + 2) % 3];
+                    const mv = m_idx[ei].?;
+                    try next_tris.append(allocator, .{ .v0 = a, .v1 = mv, .v2 = c, .tid = tri.tid, .curv = tri.curv });
+                    try next_tris.append(allocator, .{ .v0 = mv, .v1 = b, .v2 = c, .tid = tri.tid, .curv = tri.curv });
+                } else {
+                    // split_cnt == 2: rotate so unsplit edge is `e2` (between v2 and v0), splits are on e0 and e1
+                    const rot: usize = if (m_idx[2] == null) 0 else if (m_idx[0] == null) 1 else 2;
+                    const a = verts_i[rot];
+                    const b = verts_i[(rot + 1) % 3];
+                    const c = verts_i[(rot + 2) % 3];
+                    const mab = m_idx[rot].?;
+                    const mbc = m_idx[(rot + 1) % 3].?;
+                    // Pick better diagonal inside quad (a, mab, mbc, c)
+                    const q_ac = @min(triQuality3D(verts.items[a], verts.items[mab], verts.items[mbc]), triQuality3D(verts.items[a], verts.items[mbc], verts.items[c]));
+                    const q_cm = @min(triQuality3D(verts.items[a], verts.items[mab], verts.items[c]), triQuality3D(verts.items[mab], verts.items[mbc], verts.items[c]));
+                    try next_tris.append(allocator, .{ .v0 = mab, .v1 = b, .v2 = mbc, .tid = tri.tid, .curv = tri.curv });
+                    if (q_cm > q_ac) {
+                        try next_tris.append(allocator, .{ .v0 = a, .v1 = mab, .v2 = c, .tid = tri.tid, .curv = tri.curv });
+                        try next_tris.append(allocator, .{ .v0 = mab, .v1 = mbc, .v2 = c, .tid = tri.tid, .curv = tri.curv });
+                    } else {
+                        try next_tris.append(allocator, .{ .v0 = a, .v1 = mab, .v2 = mbc, .tid = tri.tid, .curv = tri.curv });
+                        try next_tris.append(allocator, .{ .v0 = a, .v1 = mbc, .v2 = c, .tid = tri.tid, .curv = tri.curv });
+                    }
+                }
+            }
+
+            tris.deinit(allocator);
+            tris = next_tris;
+        }
+    }
+
+    // 3. Clip conformally refined triangles against F_other = 0 using shared per-edge zero-crossing cache
+    var cross_pos_cache = std.AutoHashMap(u64, Vec3d).init(allocator);
+    defer cross_pos_cache.deinit();
+
+    const clipEdge = struct {
+        fn eval(
+            cache: *std.AutoHashMap(u64, Vec3d),
+            oh: u64,
+            pa_id: u32,
+            va: CsgVertData,
+            sa: f64,
+            pb_id: u32,
+            vb: CsgVertData,
+            sb: f64,
+            smul: f64,
+            col: f64,
+        ) !CsgVertData {
+            if (oh == 0) return va;
+            const ek = makeCanonPosEdgeKey(pa_id, pb_id);
+            const raw_v = findEdgeZeroCrossing(oh, va, sa, vb, sb, smul, col);
+            if (cache.get(ek)) |cached_p| {
+                return .{ .pos = cached_p, .nrm = raw_v.nrm };
+            }
+            try cache.put(ek, raw_v.pos);
+            return raw_v;
+        }
+    }.eval;
+
+    for (tris.items) |tri| {
+        const s0 = s_vals.items[tri.v0];
+        const s1 = s_vals.items[tri.v1];
+        const s2 = s_vals.items[tri.v2];
+        const k0 = s0 >= 0.0;
+        const k1 = s1 >= 0.0;
+        const k2 = s2 >= 0.0;
+        const kept_count: u8 = @as(u8, @intFromBool(k0)) + @as(u8, @intFromBool(k1)) + @as(u8, @intFromBool(k2));
+        if (kept_count == 0) continue;
+
+        const v_data = [3]CsgVertData{
+            .{ .pos = verts.items[tri.v0], .nrm = nrms.items[tri.v0] },
+            .{ .pos = verts.items[tri.v1], .nrm = nrms.items[tri.v1] },
+            .{ .pos = verts.items[tri.v2], .nrm = nrms.items[tri.v2] },
+        };
+
+        if (kept_count == 3 or other_h == 0) {
+            try addWeldedCsgTriangle(out, allocator, weld_map, v_data[0], v_data[1], v_data[2], invert, tri.tid, tri.curv);
+            continue;
+        }
+
+        const p_arr = [3]u32{ pos_ids.items[tri.v0], pos_ids.items[tri.v1], pos_ids.items[tri.v2] };
+        const s_arr = [3]f64{ s0, s1, s2 };
+
+        if (kept_count == 1) {
+            const a: usize = if (k0) 0 else if (k1) 1 else 2;
+            const b: usize = (a + 1) % 3;
+            const c: usize = (a + 2) % 3;
+            const m_ab = try clipEdge(&cross_pos_cache, other_h, p_arr[a], v_data[a], s_arr[a], p_arr[b], v_data[b], s_arr[b], sign_mul, collar);
+            const m_ca = try clipEdge(&cross_pos_cache, other_h, p_arr[c], v_data[c], s_arr[c], p_arr[a], v_data[a], s_arr[a], sign_mul, collar);
+            try addWeldedCsgTriangle(out, allocator, weld_map, v_data[a], m_ab, m_ca, invert, tri.tid, tri.curv);
+        } else {
+            const c: usize = if (!k2) 2 else if (!k0) 0 else 1;
+            const a: usize = (c + 1) % 3;
+            const b: usize = (c + 2) % 3;
+            const m_bc = try clipEdge(&cross_pos_cache, other_h, p_arr[b], v_data[b], s_arr[b], p_arr[c], v_data[c], s_arr[c], sign_mul, collar);
+            const m_ca = try clipEdge(&cross_pos_cache, other_h, p_arr[c], v_data[c], s_arr[c], p_arr[a], v_data[a], s_arr[a], sign_mul, collar);
+
+            const parent_n = v_data[1].pos.sub(v_data[0].pos).cross(v_data[2].pos.sub(v_data[0].pos));
+            const q_diag_a = @min(triQuality3D(v_data[a].pos, v_data[b].pos, m_bc.pos), triQuality3D(v_data[a].pos, m_bc.pos, m_ca.pos));
+            const q_diag_b = @min(triQuality3D(v_data[a].pos, v_data[b].pos, m_ca.pos), triQuality3D(v_data[b].pos, m_bc.pos, m_ca.pos));
+            const nb1 = v_data[b].pos.sub(v_data[a].pos).cross(m_ca.pos.sub(v_data[a].pos));
+            const nb2 = m_bc.pos.sub(v_data[b].pos).cross(m_ca.pos.sub(v_data[b].pos));
+            const diag_b_valid = (nb1.dot(parent_n) >= 0.0 and nb2.dot(parent_n) >= 0.0);
+
+            if (diag_b_valid and q_diag_b > q_diag_a + 1e-4) {
+                try addWeldedCsgTriangle(out, allocator, weld_map, v_data[a], v_data[b], m_ca, invert, tri.tid, tri.curv);
+                try addWeldedCsgTriangle(out, allocator, weld_map, v_data[b], m_bc, m_ca, invert, tri.tid, tri.curv);
+            } else {
+                try addWeldedCsgTriangle(out, allocator, weld_map, v_data[a], v_data[b], m_bc, invert, tri.tid, tri.curv);
+                try addWeldedCsgTriangle(out, allocator, weld_map, v_data[a], m_bc, m_ca, invert, tri.tid, tri.curv);
+            }
+        }
+    }
+}
+
 /// Resolves a CSG node into an evaluated mesh stored in `solid_brep_store[handle]`,
-/// subdividing straddling triangles along $F(\mathbf{x}) = 0$, welding shared intersection vertices,
+/// conformally refining straddling triangles along $F(\mathbf{x}) = 0$, welding shared intersection vertices,
 /// and preserving 192-bit `TopoId`s (§9.1–§9.4).
 pub fn materializeCsgNode(
     allocator: std.mem.Allocator,
@@ -4691,7 +4851,7 @@ pub fn materializeCsgNode(
 
     const collar = if (node.collar_tol > 0.0) node.collar_tol else 1e-6;
 
-    // 1. Classify, subdivide straddling triangles, and weld surviving triangles from left operand A
+    // 1. Conformally refine, clip, and weld surviving triangles from left operand A
     if (left_mesh) |lm| {
         out.feature_hash = lm.feature_hash;
         const other_b = if (node.right != 0 and node.right != node.left) node.right else 0;
@@ -4701,37 +4861,12 @@ pub fn materializeCsgNode(
             2 => -1.0, // Intersect A n B: keep A inside B (-fb + collar >= 0)
             else => 1.0,
         };
-
-        var s_cache_a = try allocator.alloc(f64, lm.vertices.items.len);
-        defer allocator.free(s_cache_a);
-        if (other_b != 0) {
-            for (lm.vertices.items, 0..) |vp, vi| {
-                s_cache_a[vi] = sign_mul_a * evalSolidSignedDistance(other_b, vp) + collar;
-            }
-        } else {
-            @memset(s_cache_a, 1.0);
-        }
-
         const h_seam_a = getCsgSeamTargetEdge(other_b);
         const max_depth_a = getCsgMaxBisectDepth(other_b);
-        const tri_count = lm.indices.items.len / 3;
-        for (0..tri_count) |t| {
-            const idx0 = lm.indices.items[t * 3];
-            const idx1 = lm.indices.items[t * 3 + 1];
-            const idx2 = lm.indices.items[t * 3 + 2];
-            const v0 = CsgVertData{ .pos = lm.vertices.items[idx0], .nrm = lm.normals.items[idx0] };
-            const v1 = CsgVertData{ .pos = lm.vertices.items[idx1], .nrm = lm.normals.items[idx1] };
-            const v2 = CsgVertData{ .pos = lm.vertices.items[idx2], .nrm = lm.normals.items[idx2] };
-            const tid = if (t < lm.triangle_to_topo_id.items.len)
-                lm.triangle_to_topo_id.items[t]
-            else
-                makeTopoId(solid_id, SUBSHAPE_FACE, 1);
-            const curv = lm.getCurvature(t);
-            try clipAndEmitCsgTriangle(&out, allocator, &weld_map, v0, s_cache_a[idx0], v1, s_cache_a[idx1], v2, s_cache_a[idx2], other_b, sign_mul_a, collar, h_seam_a, max_depth_a, false, tid, curv, 0);
-        }
+        try refineAndClipCsgOperand(&out, allocator, &weld_map, lm, other_b, sign_mul_a, collar, h_seam_a, max_depth_a, false, 1.0, solid_id, 1);
     }
 
-    // 2. Classify, subdivide straddling triangles, and weld surviving triangles from right operand B
+    // 2. Conformally refine, clip, and weld surviving triangles from right operand B
     if (right_mesh) |rm| {
         if (node.right != node.left) {
             const other_a = node.left;
@@ -4743,34 +4878,9 @@ pub fn materializeCsgNode(
             };
             const invert_b = (node.op == 1);
             const nrm_scale: f64 = if (invert_b) -1.0 else 1.0;
-
-            var s_cache_b = try allocator.alloc(f64, rm.vertices.items.len);
-            defer allocator.free(s_cache_b);
-            if (other_a != 0) {
-                for (rm.vertices.items, 0..) |vp, vi| {
-                    s_cache_b[vi] = sign_mul_b * evalSolidSignedDistance(other_a, vp) + collar;
-                }
-            } else {
-                @memset(s_cache_b, 1.0);
-            }
-
             const h_seam_b = getCsgSeamTargetEdge(other_a);
             const max_depth_b = getCsgMaxBisectDepth(other_a);
-            const tri_count = rm.indices.items.len / 3;
-            for (0..tri_count) |t| {
-                const idx0 = rm.indices.items[t * 3];
-                const idx1 = rm.indices.items[t * 3 + 1];
-                const idx2 = rm.indices.items[t * 3 + 2];
-                const v0 = CsgVertData{ .pos = rm.vertices.items[idx0], .nrm = rm.normals.items[idx0].scale(nrm_scale) };
-                const v1 = CsgVertData{ .pos = rm.vertices.items[idx1], .nrm = rm.normals.items[idx1].scale(nrm_scale) };
-                const v2 = CsgVertData{ .pos = rm.vertices.items[idx2], .nrm = rm.normals.items[idx2].scale(nrm_scale) };
-                const tid = if (t < rm.triangle_to_topo_id.items.len)
-                    rm.triangle_to_topo_id.items[t]
-                else
-                    makeTopoId(solid_id, SUBSHAPE_FACE, 2);
-                const curv = rm.getCurvature(t);
-                try clipAndEmitCsgTriangle(&out, allocator, &weld_map, v0, s_cache_b[idx0], v1, s_cache_b[idx1], v2, s_cache_b[idx2], other_a, sign_mul_b, collar, h_seam_b, max_depth_b, invert_b, tid, curv, 0);
-            }
+            try refineAndClipCsgOperand(&out, allocator, &weld_map, rm, other_a, sign_mul_b, collar, h_seam_b, max_depth_b, invert_b, nrm_scale, solid_id, 2);
         }
     }
 
@@ -4821,9 +4931,9 @@ fn stitchAndCleanCsgMesh(out: *BRepSolid, allocator: std.mem.Allocator) !void {
     const max_tris_for_stitch: usize = 200_000;
     if (out.indices.items.len < 12 or out.indices.items.len / 3 > max_tris_for_stitch) return;
 
-    // --- Stage 1 & 2A: Conformal T-junction + Seam-Vertex Edge Splitting (3 passes) ---
-    // Tight tolerances close bisection T-junctions and near-seam vertices without generating slivers or nmE.
-    const split_tols = [3]f64{ 0.005, 0.015, 0.045 };
+    // --- Stage 1 & 2A: Conformal T-junction + Seam-Vertex Edge Splitting (6 passes) ---
+    // Progressive tolerances close bisection T-junctions and near-seam vertices before Stage 5 needle cleanup.
+    const split_tols = [6]f64{ 0.005, 0.012, 0.025, 0.045, 0.065, 0.085 };
     for (split_tols, 0..) |perp_tol, pass_idx| {
         const v_count = out.vertices.items.len;
         const tri_count = out.indices.items.len / 3;
@@ -4899,8 +5009,11 @@ fn stitchAndCleanCsgMesh(out: *BRepSolid, allocator: std.mem.Allocator) !void {
             grid_buckets.deinit();
         }
 
+        var open_pos_list: std.ArrayList(u32) = .empty;
+        defer open_pos_list.deinit(allocator);
         for (0..num_pos) |pi| {
             if (!is_open_pos[pi]) continue;
+            try open_pos_list.append(allocator, @intCast(pi));
             const p = canon_pos.items[pi];
             const cx: i64 = @intFromFloat(@floor(p.x * inv_cell));
             const cy: i64 = @intFromFloat(@floor(p.y * inv_cell));
@@ -4953,38 +5066,59 @@ fn stitchAndCleanCsgMesh(out: *BRepSolid, allocator: std.mem.Allocator) !void {
                 const cz0: i64 = @intFromFloat(@floor((@min(pa.z, pb.z) - eff_tol) * inv_cell));
                 const cz1: i64 = @intFromFloat(@floor((@max(pa.z, pb.z) + eff_tol) * inv_cell));
 
-                // Guard against huge spanning edges querying thousands of cells
-                if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) * (cz1 - cz0 + 1) > 128) continue;
-
                 var best_s: f64 = 0.0;
                 var best_d2: f64 = eff_tol_sq;
                 var best_pid: ?u32 = null;
 
-                var gx = cx0;
-                while (gx <= cx1) : (gx += 1) {
-                    var gy = cy0;
-                    while (gy <= cy1) : (gy += 1) {
-                        var gz = cz0;
-                        while (gz <= cz1) : (gz += 1) {
-                            const ck = hashCellKey3D(gx, gy, gz);
-                            if (grid_buckets.get(ck)) |bucket| {
-                                for (bucket.items) |cand_pid| {
-                                    if (cand_pid == pa_id or cand_pid == pb_id or cand_pid == pc_id) continue;
-                                    const pm = canon_pos.items[cand_pid];
-                                    const s = pm.sub(pa).dot(ab) / ab_len_sq;
-                                    if (s <= 0.01 or s >= 0.99) continue;
-                                    const proj = pa.add(ab.scale(s));
-                                    const d2 = vec3LenSq(pm.sub(proj));
-                                    if (d2 < best_d2) {
-                                        best_d2 = d2;
-                                        best_s = s;
-                                        best_pid = cand_pid;
+                const box_cells = (cx1 - cx0 + 1) * (cy1 - cy0 + 1) * (cz1 - cz0 + 1);
+                if (box_cells <= 128) {
+                    var gx = cx0;
+                    while (gx <= cx1) : (gx += 1) {
+                        var gy = cy0;
+                        while (gy <= cy1) : (gy += 1) {
+                            var gz = cz0;
+                            while (gz <= cz1) : (gz += 1) {
+                                const ck = hashCellKey3D(gx, gy, gz);
+                                if (grid_buckets.get(ck)) |bucket| {
+                                    for (bucket.items) |cand_pid| {
+                                        if (cand_pid == pa_id or cand_pid == pb_id or cand_pid == pc_id) continue;
+                                        const pm = canon_pos.items[cand_pid];
+                                        const s = pm.sub(pa).dot(ab) / ab_len_sq;
+                                        if (s <= 0.01 or s >= 0.99) continue;
+                                        const proj = pa.add(ab.scale(s));
+                                        const d2 = vec3LenSq(pm.sub(proj));
+                                        if (d2 < best_d2) {
+                                            best_d2 = d2;
+                                            best_s = s;
+                                            best_pid = cand_pid;
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
+                } else if (open_pos_list.items.len <= 2048) {
+                    const min_x = @min(pa.x, pb.x) - eff_tol;
+                    const max_x = @max(pa.x, pb.x) + eff_tol;
+                    const min_y = @min(pa.y, pb.y) - eff_tol;
+                    const max_y = @max(pa.y, pb.y) + eff_tol;
+                    const min_z = @min(pa.z, pb.z) - eff_tol;
+                    const max_z = @max(pa.z, pb.z) + eff_tol;
+                    for (open_pos_list.items) |cand_pid| {
+                        if (cand_pid == pa_id or cand_pid == pb_id or cand_pid == pc_id) continue;
+                        const pm = canon_pos.items[cand_pid];
+                        if (pm.x < min_x or pm.x > max_x or pm.y < min_y or pm.y > max_y or pm.z < min_z or pm.z > max_z) continue;
+                        const s = pm.sub(pa).dot(ab) / ab_len_sq;
+                        if (s <= 0.01 or s >= 0.99) continue;
+                        const proj = pa.add(ab.scale(s));
+                        const d2 = vec3LenSq(pm.sub(proj));
+                        if (d2 < best_d2) {
+                            best_d2 = d2;
+                            best_s = s;
+                            best_pid = cand_pid;
+                        }
+                    }
+                } else continue;
 
                 if (best_pid) |mpid| {
                     const pm = canon_pos.items[mpid];
@@ -4996,11 +5130,11 @@ fn stitchAndCleanCsgMesh(out: *BRepSolid, allocator: std.mem.Allocator) !void {
                     const n1 = pm.sub(pa).cross(pc.sub(pa));
                     const n2 = pb.sub(pm).cross(pc.sub(pm));
                     if (n1.dot(n_par) <= 0.0 or n2.dot(n_par) <= 0.0) continue;
-                    if (vec3LenSq(n1) < 1e-18 or vec3LenSq(n2) < 1e-18) continue;
-                    // Reject splits that manufacture needle slivers (unless pure exact collinear T-junction d2 < 1e-6)
+                    if (vec3LenSq(n1) < 1e-22 or vec3LenSq(n2) < 1e-22) continue;
+                    // Allow seam splits except extreme near-zero degenerate slivers (Stage 5 cleans minor needles after stitching)
                     const q_par = triQuality3D(pa, pb, pc);
                     const q_child = @min(triQuality3D(pa, pm, pc), triQuality3D(pm, pb, pc));
-                    if (best_d2 > 1e-6 and q_child < @min(0.05, 0.5 * q_par)) continue;
+                    if (best_d2 > 1e-6 and q_child < @min(0.004, 0.25 * q_par)) continue;
 
                     const na = out.normals.items[a_i];
                     const nb = out.normals.items[b_i];
@@ -5031,9 +5165,10 @@ fn stitchAndCleanCsgMesh(out: *BRepSolid, allocator: std.mem.Allocator) !void {
     }
 
     // --- Stage 2B: Mutual-Nearest Open Boundary Seam Vertex Snapping ---
-    // Snaps opposing A/B seam vertices within 0.08 mm onto their shared midpoint so remaining
-    // hairline cracks along the intersection loop weld shut without distorting flat faces.
+    // Snaps opposing A/B seam vertices within 0.05 mm onto their shared midpoint while strictly
+    // forbidding collapses between 1-ring or 2-ring neighbors on the same open boundary loop.
     {
+        const snap_tol: f64 = 0.05;
         const v_count = out.vertices.items.len;
         const tri_count = out.indices.items.len / 3;
         var pos_map = std.AutoHashMap(u64, u32).init(allocator);
@@ -5084,7 +5219,6 @@ fn stitchAndCleanCsgMesh(out: *BRepSolid, allocator: std.mem.Allocator) !void {
         }
 
         if (open_cnt > 0) {
-            const snap_tol: f64 = 0.05;
             const snap_tol_sq = snap_tol * snap_tol;
             const inv_cell = 1.0 / (snap_tol * 2.0);
 
@@ -5167,6 +5301,13 @@ fn stitchAndCleanCsgMesh(out: *BRepSolid, allocator: std.mem.Allocator) !void {
                                             creates_nm = true;
                                             break;
                                         }
+                                        for (cand_nbrs) |cw| {
+                                            if (nw == cw) {
+                                                creates_nm = true;
+                                                break;
+                                            }
+                                        }
+                                        if (creates_nm) break;
                                     }
                                     if (creates_nm) continue;
                                     for (cand_nbrs) |nw| {
@@ -5413,6 +5554,40 @@ fn stitchAndCleanCsgMesh(out: *BRepSolid, allocator: std.mem.Allocator) !void {
 
     // --- Stage 5: Post-Boolean Needle Edge-Collapse & Constrained Delaunay Retriangulation ---
     collapseAndRetriangulateCsgSeams(out, allocator) catch {};
+
+    // --- Stage 6: Final Zero-Area / Collapsed-Vertex Degenerate Facet Stripper ---
+    {
+        const final_tris = out.indices.items.len / 3;
+        var wt: usize = 0;
+        for (0..final_tris) |t| {
+            const v_i0 = out.indices.items[t * 3 + 0];
+            const v_i1 = out.indices.items[t * 3 + 1];
+            const v_i2 = out.indices.items[t * 3 + 2];
+            if (v_i0 == v_i1 or v_i1 == v_i2 or v_i2 == v_i0) continue;
+            const p0 = out.vertices.items[v_i0];
+            const p1 = out.vertices.items[v_i1];
+            const p2 = out.vertices.items[v_i2];
+            const area2_sq = vec3LenSq(p1.sub(p0).cross(p2.sub(p0)));
+            if (!(area2_sq > 1e-18)) continue;
+            if (wt != t) {
+                out.indices.items[wt * 3 + 0] = v_i0;
+                out.indices.items[wt * 3 + 1] = v_i1;
+                out.indices.items[wt * 3 + 2] = v_i2;
+                if (t < out.triangle_to_topo_id.items.len) {
+                    out.triangle_to_topo_id.items[wt] = out.triangle_to_topo_id.items[t];
+                }
+                if (t < out.triangle_curvatures.items.len) {
+                    out.triangle_curvatures.items[wt] = out.triangle_curvatures.items[t];
+                }
+            }
+            wt += 1;
+        }
+        if (wt < final_tris) {
+            out.indices.items.len = wt * 3;
+            if (out.triangle_to_topo_id.items.len > wt) out.triangle_to_topo_id.items.len = wt;
+            if (out.triangle_curvatures.items.len > wt) out.triangle_curvatures.items.len = wt;
+        }
+    }
 }
 
 /// Eliminates extreme needle triangles (aspect ratio > 20:1) along boolean intersection seams via
@@ -5775,6 +5950,9 @@ pub fn collapseAndRetriangulateCsgSeams(out: *BRepSolid, allocator: std.mem.Allo
         defer allocator.free(locked);
         @memset(locked, false);
 
+        var flipped_new_edges = std.AutoHashMap(u64, void).init(allocator);
+        defer flipped_new_edges.deinit();
+
         var flipped = false;
         var fit = fmap.iterator();
         while (fit.next()) |entry| {
@@ -5791,7 +5969,8 @@ pub fn collapseAndRetriangulateCsgSeams(out: *BRepSolid, allocator: std.mem.Allo
             if (tv1[adj.e1] != v or tv1[(adj.e1 + 1) % 3] != u) continue;
             const b = tv1[(adj.e1 + 2) % 3];
             if (a == b or a == u or a == v or b == u or b == v) continue;
-            if (fmap.contains(makeUndirectedEdgeKey(a, b))) continue;
+            const new_ek = makeUndirectedEdgeKey(a, b);
+            if (fmap.contains(new_ek) or flipped_new_edges.contains(new_ek)) continue;
 
             const pu = out.vertices.items[u];
             const pv = out.vertices.items[v];
@@ -5820,6 +5999,7 @@ pub fn collapseAndRetriangulateCsgSeams(out: *BRepSolid, allocator: std.mem.Allo
                 out.indices.items[adj.t1 * 3 + 0] = b;
                 out.indices.items[adj.t1 * 3 + 1] = a;
                 out.indices.items[adj.t1 * 3 + 2] = u;
+                flipped_new_edges.put(new_ek, {}) catch {};
                 locked[adj.t0] = true;
                 locked[adj.t1] = true;
                 flipped = true;

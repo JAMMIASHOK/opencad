@@ -242,7 +242,7 @@ An experimental freestanding C99/C++17 library lives in [`packages/edge-sdk/`](.
 
 ## Known Issues
 
-- **Hybrid B-Rep / Implicit CSG Hairline & Needle Artifacts:** On hybrid `<csg>` models where an `<implicit>` hole or slot cuts a coarse `<brep>` face (e.g., `nema_motor_mount`, `pipe_flange_fitting`, `bone_fixation_plate`, `corner_clamp_fixture`), adaptive longest-edge bisection in `clipAndEmitCsgTriangle` splits straddling triangles without splitting adjacent non-straddling neighbor triangles. This introduces non-conformal **T-junction open boundary edges** and micro-sliver **needle triangles** along the cut collar—visible as hairline cracks when zoomed in inside the browser viewport and as radiating hairline spikes in analytical HLR SVG/PNG exports. Pure `<brep>` models (`stepped_shaft_coupling`, `naca_airfoil_wing`, `venturi_thruster_nozzle`) are unaffected. Tracked for resolution in **Track 1** below.
+- **Residual Hybrid B-Rep / Implicit CSG Rim Gaps:** Conformal Red-Green pre-refinement, shared per-edge zero-crossing caching, 6-pass progressive T-junction seam splitting, and degenerate-facet stripping eliminated all degenerate facets across the 22-model suite (`degen = 0` on 22/22 models) and all needle slivers on the Studio welcoming model (`DEFAULT_TORUS_CDML`: `openE = 0`, `nmE = 0`, `needles(>20) = 0`), while reducing hybrid `<csg>` `B-Rep CSG Diff` open edges by 76% (`452 → 107`, `nmE = 0`). Complex curved hybrid `<csg>` intersections (e.g., `vented_brake_rotor`, `tpms_metamaterial_core`) still retain minor chord-mismatch open seam edges between faceted B-Rep strips and analytic implicit surfaces. Pure `<brep>` and `<implicit>` models are unaffected.
 
 ---
 
@@ -266,9 +266,9 @@ An experimental freestanding C99/C++17 library lives in [`packages/edge-sdk/`](.
 └─────────────────────────────────────┴───────────────────────────────────────┘
 ```
 
-### Track 1: Conformal CSG Collar & Hairline/Needle Artifact Elimination
-- Replace independent longest-edge bisection with conformal red-green / constrained Delaunay re-triangulation on cut B-Rep faces so adjacent triangles share every split vertex (eliminating T-junction hairline cracks).
-- Stitch clipped B-Rep rim vertices directly onto Dual Contouring implicit wall loops to remove needle/sliver triangles and achieve zero open boundary edges on hybrid CSG cuts.
+### Track 1: Conformal CSG Collar & Hairline/Needle Artifact Elimination *(Conformal Red-Green & Crease Passes Shipped)*
+- Replaced independent recursive CSG splitting with conformal Red-Green pre-refinement (`refineAndClipCsgOperand`) and shared per-edge zero-crossing caching, plus crease-faithful `emitQuad` diagonals and post-DC 2-manifold crease-alignment flips / link-condition needle collapses (`alignSharpCreasesAndCollapseNeedles`) — yielding `0` degenerate facets across all 22 models and `0` needles on the Studio welcoming torus (`a3drlib` HLR sawtooth spikes removed).
+- Ongoing collar rim-chord bridging continues to tighten residual open edges on multi-part curved hybrid CSG cuts.
 
 ### Track 2: Headless Browser-Free Rendering (`a3drlib`) & 2D Vector Export
 - Render orthographic and isometric views directly from `a3drlib`'s CPU software rasterizer to PNG/PPM/BMP image files inside native CLI/CI pipelines—with zero browser, Playwright, or GPU dependency.

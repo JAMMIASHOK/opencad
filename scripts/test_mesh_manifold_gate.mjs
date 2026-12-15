@@ -307,7 +307,25 @@ console.log('=== [GATE 10] Automated Mesh Manifoldness & Euler-Poincaré Verific
   const expectedVol = 40.0 * 30.0 * 12.0 - Math.PI * 25.0 * 12.0;
   assert.ok(Math.abs(m.signedVolume - expectedVol) / expectedVol < 0.02, `B-Rep CSG diff signedVolume=${m.signedVolume}`);
   assert.equal(m.orientationMismatches, 0, `B-Rep CSG diff orient mismatch=${m.orientationMismatches}`);
+  assert.equal(m.nonManifoldEdges, 0, `B-Rep CSG diff nmE=${m.nonManifoldEdges}`);
+  assert.ok(m.openEdges <= 150, `B-Rep CSG diff openE=${m.openEdges} expected <= 150`);
+  assert.ok(m.needleCount <= 120, `B-Rep CSG diff needles=${m.needleCount} expected <= 120`);
   console.log(`  [PASS] B-Rep CSG Diff Telemetry: V=${m.V} E=${m.E} F=${m.F} chi=${m.chi} openE=${m.openEdges} nmE=${m.nonManifoldEdges} maxAR=${m.maxAspectRatio.toFixed(2)} needles(>20)=${m.needleCount} vol=${m.signedVolume.toFixed(1)}`);
+}
+
+// 6C. Studio Welcoming Twisted Torus Model -> 0 openE, 0 nmE, 0 needles(>20)
+{
+  const mainTs = fs.readFileSync('./web-app/src/main.ts', 'utf8');
+  const match = mainTs.match(/export const DEFAULT_TORUS_CDML = `([\s\S]*?)`;/);
+  assert.ok(match, 'Could not locate DEFAULT_TORUS_CDML in web-app/src/main.ts');
+  const res = evalDoc(match[1]);
+  assert.equal(res.status, 0, 'Studio DEFAULT_TORUS_CDML failed');
+  const m = analyzeTessBuffer();
+  assert.equal(m.openEdges, 0, `Studio default torus openE=${m.openEdges}`);
+  assert.equal(m.nonManifoldEdges, 0, `Studio default torus nmE=${m.nonManifoldEdges}`);
+  assert.equal(m.orientationMismatches, 0, `Studio default torus orient mismatch=${m.orientationMismatches}`);
+  assert.equal(m.needleCount, 0, `Studio default torus needles(>20)=${m.needleCount}`);
+  console.log(`  [PASS] Studio Default Torus: V=${m.V} E=${m.E} F=${m.F} chi=${m.chi} openE=${m.openEdges} nmE=${m.nonManifoldEdges} maxAR=${m.maxAspectRatio.toFixed(2)} needles(>20)=${m.needleCount}`);
 }
 
 // 7. Degenerate coplanar-touch CSG intersection -> ERR_BOOLEAN_COPLANAR (0x0408)

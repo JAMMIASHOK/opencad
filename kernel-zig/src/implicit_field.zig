@@ -1191,13 +1191,41 @@ const OctreeContext = struct {
         const lenB2 = nB2.length();
         const cosB = if (lenB1 > 1e-12 and lenB2 > 1e-12) nB1.dot(nB2) / (lenB1 * lenB2) else nB1.dot(nB2);
 
+        const r0 = self.vert_qef_rank.items[v0];
+        const r1 = self.vert_qef_rank.items[v1];
+        const r2 = self.vert_qef_rank.items[v2];
+        const r3 = self.vert_qef_rank.items[v3];
+        const crease_diag_a = (r0 >= 2 and r2 >= 2);
+        const crease_diag_b = (r1 >= 2 and r3 >= 2);
+
         const choose_b = if (cosA <= -0.05 and cosB > 0.0)
             true
         else if (cosB <= -0.05 and cosA > 0.0)
             false
-        else if (cosA > 0.995 and cosB > 0.995 and
-            self.vert_qef_rank.items[v0] < 2 and self.vert_qef_rank.items[v1] < 2 and
-            self.vert_qef_rank.items[v2] < 2 and self.vert_qef_rank.items[v3] < 2)
+        else if (crease_diag_a != crease_diag_b) blk: {
+            const qA = @min(surface_brep.triQuality3D(p0, p1, p2), surface_brep.triQuality3D(p0, p2, p3));
+            const qB = @min(surface_brep.triQuality3D(p0, p1, p3), surface_brep.triQuality3D(p1, p2, p3));
+            const cd = @max(self.cellDiag(), 1e-9);
+            const mA = p0.add(p2).scale(0.5);
+            const mB = p1.add(p3).scale(0.5);
+            const errA = @abs(self.evalBoundedPoint(mA.x, mA.y, mA.z));
+            const errB = @abs(self.evalBoundedPoint(mB.x, mB.y, mB.z));
+            if (crease_diag_a and qA >= 0.04 and cosA > -0.1 and errA <= errB + 0.025 * cd) {
+                break :blk false;
+            }
+            if (crease_diag_b and qB >= 0.04 and cosB > -0.1 and errB <= errA + 0.025 * cd) {
+                break :blk true;
+            }
+            const cA1 = p0.add(p1).add(p2).scale(1.0 / 3.0);
+            const cA2 = p0.add(p2).add(p3).scale(1.0 / 3.0);
+            const cB1 = p0.add(p1).add(p3).scale(1.0 / 3.0);
+            const cB2 = p1.add(p2).add(p3).scale(1.0 / 3.0);
+            const totA = @max(errA, @max(@abs(self.evalBoundedPoint(cA1.x, cA1.y, cA1.z)), @abs(self.evalBoundedPoint(cA2.x, cA2.y, cA2.z))));
+            const totB = @max(errB, @max(@abs(self.evalBoundedPoint(cB1.x, cB1.y, cB1.z)), @abs(self.evalBoundedPoint(cB2.x, cB2.y, cB2.z))));
+            if (@abs(totB - totA) > config.quad_isosurface_tie_tol) break :blk (totB < totA);
+            break :blk (qB > qA);
+        } else if (cosA > 0.995 and cosB > 0.995 and
+            r0 < 2 and r1 < 2 and r2 < 2 and r3 < 2)
         blk: {
             const qA = @min(surface_brep.triQuality3D(p0, p1, p2), surface_brep.triQuality3D(p0, p2, p3));
             const qB = @min(surface_brep.triQuality3D(p0, p1, p3), surface_brep.triQuality3D(p1, p2, p3));
@@ -1875,6 +1903,401 @@ const OctreeContext = struct {
             var g: [3]f64 = undefined;
             if (self.evalSurfaceNormalAt(brep.vertices.items[vi], &g)) |nrm| {
                 brep.normals.items[vi] = nrm;
+            }
+        }
+    }
+
+    /// Post-DC 2-manifold crease-alignment edge flips and link-condition-guarded short-edge needle collapses:
+    /// eliminates off-ridge sawtooth diagonal spurs and degenerate/needle facets while strictly preserving
+    /// Euler characteristic, openE == 0, and nonManE == 0.
+    fn alignSharpCreasesAndCollapseNeedles(self: *OctreeContext) void {
+        const brep = self.brep;
+        const alloc = self.alloc;
+        const cd = @max(self.cellDiag(), 1e-9);
+        const area_eps = 1e-11 * cd * cd;
+
+        const EdgeAdj = struct {
+            t0: usize,
+            e0: u8,
+            t1: usize = std.math.maxInt(usize),
+            e1: u8 = 0,
+            count: u8 = 1,
+        };
+        var emap = std.AutoHashMap(u64, EdgeAdj).init(alloc);
+        defer emap.deinit();
+
+        for (0..2) |_| {
+            // --- Pass 1: Manifold Crease-Alignment, Sawtooth Smoothing & Obtuse-Cap Edge Flips ---
+            for (0..3) |_| {
+                const tri_count = brep.indices.items.len / 3;
+                if (tri_count < 4) break;
+
+                emap.clearRetainingCapacity();
+                emap.ensureTotalCapacity(@intCast(@min(tri_count * 2, 400_000))) catch return;
+                for (0..tri_count) |t| {
+                    const tv = [3]u32{
+                        brep.indices.items[t * 3 + 0],
+                        brep.indices.items[t * 3 + 1],
+                        brep.indices.items[t * 3 + 2],
+                    };
+                    if (tv[0] == tv[1] or tv[1] == tv[2] or tv[2] == tv[0]) continue;
+                    for (0..3) |ei| {
+                        const ek = surface_brep.makeEdgeKey(tv[ei], tv[(ei + 1) % 3]);
+                        const gop = emap.getOrPut(ek) catch return;
+                        if (gop.found_existing) {
+                            if (gop.value_ptr.count == 1) {
+                                gop.value_ptr.t1 = t;
+                                gop.value_ptr.e1 = @intCast(ei);
+                            }
+                            gop.value_ptr.count +|= 1;
+                        } else {
+                            gop.value_ptr.* = .{ .t0 = t, .e0 = @intCast(ei) };
+                        }
+                    }
+                }
+
+                const locked = alloc.alloc(bool, tri_count) catch return;
+                defer alloc.free(locked);
+                @memset(locked, false);
+
+                var flipped_new_edges = std.AutoHashMap(u64, void).init(alloc);
+                defer flipped_new_edges.deinit();
+
+                var flipped_any = false;
+                var it = emap.iterator();
+                while (it.next()) |entry| {
+                    const adj = entry.value_ptr.*;
+                    if (adj.count != 2 or locked[adj.t0] or locked[adj.t1]) continue;
+
+                    const tv0 = [3]u32{
+                        brep.indices.items[adj.t0 * 3 + 0],
+                        brep.indices.items[adj.t0 * 3 + 1],
+                        brep.indices.items[adj.t0 * 3 + 2],
+                    };
+                    const tv1 = [3]u32{
+                        brep.indices.items[adj.t1 * 3 + 0],
+                        brep.indices.items[adj.t1 * 3 + 1],
+                        brep.indices.items[adj.t1 * 3 + 2],
+                    };
+                    const u = tv0[adj.e0];
+                    const v = tv0[(adj.e0 + 1) % 3];
+                    const opp0 = tv0[(adj.e0 + 2) % 3];
+                    if (tv1[adj.e1] != v or tv1[(adj.e1 + 1) % 3] != u) continue;
+                    const opp1 = tv1[(adj.e1 + 2) % 3];
+                    if (opp0 == opp1 or opp0 == u or opp0 == v or opp1 == u or opp1 == v) continue;
+                    const new_ek = surface_brep.makeEdgeKey(opp0, opp1);
+                    if (emap.contains(new_ek) or flipped_new_edges.contains(new_ek)) continue;
+
+                    const pu = brep.vertices.items[u];
+                    const pv = brep.vertices.items[v];
+                    const pa = brep.vertices.items[opp0];
+                    const pb = brep.vertices.items[opp1];
+
+                    const n0 = pv.sub(pu).cross(pa.sub(pu));
+                    const n1 = pu.sub(pv).cross(pb.sub(pv));
+                    const l0 = n0.length();
+                    const l1 = n1.length();
+                    if (!(l0 > 1e-14 and l1 > 1e-14)) continue;
+                    const cos_uv = n0.dot(n1) / (l0 * l1);
+
+                    // Candidate flipped triangles: t0' = (u, opp1, opp0), t1' = (v, opp0, opp1)
+                    const na = pb.sub(pu).cross(pa.sub(pu));
+                    const nb = pa.sub(pv).cross(pb.sub(pv));
+                    const la = na.length();
+                    const lb = nb.length();
+                    if (!(la > area_eps and lb > area_eps)) continue;
+
+                    // Ensure consistent orientation matching local surface without folding over
+                    const n_sum = n0.scale(1.0 / l0).add(n1.scale(1.0 / l1));
+                    const cos_ab = na.dot(nb) / (la * lb);
+                    if (cos_uv > -0.25) {
+                        if (na.dot(n_sum) <= 0.0 or nb.dot(n_sum) <= 0.0) continue;
+                    } else {
+                        const m0_ok = na.dot(n0) > 0.0 or na.dot(n1) > 0.0;
+                        const m1_ok = nb.dot(n0) > 0.0 or nb.dot(n1) > 0.0;
+                        if (!m0_ok or !m1_ok) continue;
+                    }
+
+                    const ar_old = @max(surface_brep.triAspectRatio(pu, pv, pa), surface_brep.triAspectRatio(pv, pu, pb));
+                    const ar_new = @max(surface_brep.triAspectRatio(pu, pb, pa), surface_brep.triAspectRatio(pv, pa, pb));
+                    const q_old = @min(surface_brep.triQuality3D(pu, pv, pa), surface_brep.triQuality3D(pv, pu, pb));
+                    const q_new = @min(surface_brep.triQuality3D(pu, pb, pa), surface_brep.triQuality3D(pv, pa, pb));
+
+                    const ru = if (u < self.vert_qef_rank.items.len) self.vert_qef_rank.items[u] else 0;
+                    const rv = if (v < self.vert_qef_rank.items.len) self.vert_qef_rank.items[v] else 0;
+                    const ra = if (opp0 < self.vert_qef_rank.items.len) self.vert_qef_rank.items[opp0] else 0;
+                    const rb = if (opp1 < self.vert_qef_rank.items.len) self.vert_qef_rank.items[opp1] else 0;
+
+                    const mid_uv = pu.add(pv).scale(0.5);
+                    const mid_ab = pa.add(pb).scale(0.5);
+                    const err_uv = @abs(self.evalBoundedPoint(mid_uv.x, mid_uv.y, mid_uv.z));
+                    const err_ab = @abs(self.evalBoundedPoint(mid_ab.x, mid_ab.y, mid_ab.z));
+
+                    const uv_len = pv.sub(pu).length();
+                    const max_t0_edge = @max(uv_len, @max(pa.sub(pv).length(), pu.sub(pa).length()));
+                    const max_t1_edge = @max(uv_len, @max(pb.sub(pu).length(), pv.sub(pb).length()));
+                    const uv_is_longest = uv_len >= 0.94 * @min(max_t0_edge, max_t1_edge);
+
+                    const quality_safe = (ar_new <= @max(ar_old * 1.05, 14.0)) and (q_new >= @min(0.08, q_old * 0.85));
+                    const aligns_crease = quality_safe and (ra >= 2 and rb >= 2 and (ru < 2 or rv < 2)) and
+                        err_ab <= err_uv + 0.015 * cd;
+                    const reduces_sdf_err = quality_safe and (err_uv > 0.02 * cd and err_ab < 0.4 * err_uv);
+                    const smooths_sawtooth = quality_safe and (cos_uv > 0.40 and cos_uv < 0.906 and
+                        cos_ab > @max(0.89, cos_uv + 0.06) and err_ab <= err_uv + 0.01 * cd);
+                    const fixes_obtuse_cap = (ar_old > 14.0 and uv_is_longest and cos_uv > 0.65 and
+                        ar_new < ar_old * 0.75 and err_ab <= err_uv + 0.02 * cd);
+                    const fixes_sliver = (cos_uv > 0.92 and cos_ab > 0.92 and q_old < 0.12 and q_new > q_old + 0.03);
+
+                    if (aligns_crease or reduces_sdf_err or smooths_sawtooth or fixes_obtuse_cap or fixes_sliver) {
+                        brep.indices.items[adj.t0 * 3 + 0] = u;
+                        brep.indices.items[adj.t0 * 3 + 1] = opp1;
+                        brep.indices.items[adj.t0 * 3 + 2] = opp0;
+                        brep.indices.items[adj.t1 * 3 + 0] = v;
+                        brep.indices.items[adj.t1 * 3 + 1] = opp0;
+                        brep.indices.items[adj.t1 * 3 + 2] = opp1;
+                        flipped_new_edges.put(new_ek, {}) catch {};
+                        locked[adj.t0] = true;
+                        locked[adj.t1] = true;
+                        flipped_any = true;
+                    }
+                }
+                if (!flipped_any) break;
+            }
+
+            // --- Pass 2: Link-Condition-Guarded Short-Edge Needle Collapse (up to 4 passes) ---
+            for (0..4) |_| {
+            const v_count = brep.vertices.items.len;
+            const tri_count = brep.indices.items.len / 3;
+            if (v_count < 4 or tri_count < 8) break;
+
+            const tri_offsets = alloc.alloc(usize, v_count + 1) catch return;
+            defer alloc.free(tri_offsets);
+            @memset(tri_offsets, 0);
+            for (0..tri_count) |t| {
+                inline for (0..3) |k| {
+                    tri_offsets[brep.indices.items[t * 3 + k] + 1] += 1;
+                }
+            }
+            for (0..v_count) |i| tri_offsets[i + 1] += tri_offsets[i];
+            const total_refs = tri_offsets[v_count];
+            const tri_adj = alloc.alloc(u32, total_refs) catch return;
+            defer alloc.free(tri_adj);
+            const tri_cursor = alloc.alloc(usize, v_count) catch return;
+            defer alloc.free(tri_cursor);
+            @memcpy(tri_cursor, tri_offsets[0..v_count]);
+            for (0..tri_count) |t| {
+                const ti: u32 = @intCast(t);
+                inline for (0..3) |k| {
+                    const vi = brep.indices.items[t * 3 + k];
+                    tri_adj[tri_cursor[vi]] = ti;
+                    tri_cursor[vi] += 1;
+                }
+            }
+
+            const tri_dead = alloc.alloc(bool, tri_count) catch return;
+            defer alloc.free(tri_dead);
+            @memset(tri_dead, false);
+            const vert_locked = alloc.alloc(bool, v_count) catch return;
+            defer alloc.free(vert_locked);
+            @memset(vert_locked, false);
+
+            var collapsed_any = false;
+            var ring_u: [64]u32 = undefined;
+            var ring_v: [64]u32 = undefined;
+
+            for (0..tri_count) |t| {
+                if (tri_dead[t]) continue;
+                const idx0 = brep.indices.items[t * 3 + 0];
+                const idx1 = brep.indices.items[t * 3 + 1];
+                const idx2 = brep.indices.items[t * 3 + 2];
+                if (idx0 == idx1 or idx1 == idx2 or idx2 == idx0) continue;
+
+                const p0 = brep.vertices.items[idx0];
+                const p1 = brep.vertices.items[idx1];
+                const p2 = brep.vertices.items[idx2];
+                const ar = surface_brep.triAspectRatio(p0, p1, p2);
+                if (ar <= 15.0) continue;
+
+                const e_lens = [3]f64{ p1.sub(p0).length(), p2.sub(p1).length(), p0.sub(p2).length() };
+                const e_uv = [3][2]u32{ .{ idx0, idx1 }, .{ idx1, idx2 }, .{ idx2, idx0 } };
+                var min_e: usize = 0;
+                if (e_lens[1] < e_lens[min_e]) min_e = 1;
+                if (e_lens[2] < e_lens[min_e]) min_e = 2;
+                const l_max = @max(e_lens[0], @max(e_lens[1], e_lens[2]));
+                if (e_lens[min_e] > 0.35 * l_max) continue;
+
+                const u = e_uv[min_e][0];
+                const v = e_uv[min_e][1];
+                if (vert_locked[u] or vert_locked[v]) continue;
+
+                const tris_u = tri_adj[tri_offsets[u]..tri_offsets[u + 1]];
+                const tris_v = tri_adj[tri_offsets[v]..tri_offsets[v + 1]];
+
+                var shared_tris: [4]u32 = undefined;
+                var shared_cnt: usize = 0;
+                var any_dead_in_star = false;
+                var nu_len: usize = 0;
+                for (tris_u) |tu| {
+                    if (tri_dead[tu]) {
+                        any_dead_in_star = true;
+                        break;
+                    }
+                    const tv = [3]u32{ brep.indices.items[tu * 3], brep.indices.items[tu * 3 + 1], brep.indices.items[tu * 3 + 2] };
+                    var has_v = false;
+                    for (tv) |w| {
+                        if (w == v) has_v = true;
+                        if (w != u and w != v) {
+                            var dup = false;
+                            for (ring_u[0..nu_len]) |ex| {
+                                if (ex == w) {
+                                    dup = true;
+                                    break;
+                                }
+                            }
+                            if (!dup and nu_len < ring_u.len) {
+                                ring_u[nu_len] = w;
+                                nu_len += 1;
+                            }
+                        }
+                    }
+                    if (has_v) {
+                        if (shared_cnt < shared_tris.len) shared_tris[shared_cnt] = tu;
+                        shared_cnt += 1;
+                    }
+                }
+                if (any_dead_in_star or shared_cnt != 2 or nu_len < 3) continue;
+
+                var nv_len: usize = 0;
+                for (tris_v) |tv_i| {
+                    if (tri_dead[tv_i]) {
+                        any_dead_in_star = true;
+                        break;
+                    }
+                    const tv = [3]u32{ brep.indices.items[tv_i * 3], brep.indices.items[tv_i * 3 + 1], brep.indices.items[tv_i * 3 + 2] };
+                    for (tv) |w| {
+                        if (w != u and w != v) {
+                            var dup = false;
+                            for (ring_v[0..nv_len]) |ex| {
+                                if (ex == w) {
+                                    dup = true;
+                                    break;
+                                }
+                            }
+                            if (!dup and nv_len < ring_v.len) {
+                                ring_v[nv_len] = w;
+                                nv_len += 1;
+                            }
+                        }
+                    }
+                }
+                if (any_dead_in_star or nv_len < 3) continue;
+
+                // Link condition: |N(u) \cap N(v)| == 2 guarantees strict 2-manifold collapse
+                var link_inter_cnt: usize = 0;
+                for (ring_u[0..nu_len]) |wu| {
+                    for (ring_v[0..nv_len]) |wv| {
+                        if (wu == wv) link_inter_cnt += 1;
+                    }
+                }
+                if (link_inter_cnt != 2) continue;
+
+                const pu = brep.vertices.items[u];
+                const pv = brep.vertices.items[v];
+                const ru = if (u < self.vert_qef_rank.items.len) self.vert_qef_rank.items[u] else 0;
+                const rv = if (v < self.vert_qef_rank.items.len) self.vert_qef_rank.items[v] else 0;
+
+                var keep: u32 = u;
+                var drop: u32 = v;
+                var p_target = pu;
+                if (rv > ru) {
+                    keep = v;
+                    drop = u;
+                    p_target = pv;
+                } else if (ru == rv) {
+                    const fu = @abs(self.evalBoundedPoint(pu.x, pu.y, pu.z));
+                    const fv = @abs(self.evalBoundedPoint(pv.x, pv.y, pv.z));
+                    if (fv < fu) {
+                        keep = v;
+                        drop = u;
+                        p_target = pv;
+                    }
+                }
+
+                // Validate orientation, positive area, and improved aspect ratio across surviving ring
+                var star_ok = true;
+                for ([2][]const u32{ tris_u, tris_v }) |star_tris| {
+                    for (star_tris) |ts| {
+                        if (ts == shared_tris[0] or ts == shared_tris[1]) continue;
+                        const tv = [3]u32{ brep.indices.items[ts * 3], brep.indices.items[ts * 3 + 1], brep.indices.items[ts * 3 + 2] };
+                        const oa = brep.vertices.items[tv[0]];
+                        const ob = brep.vertices.items[tv[1]];
+                        const oc = brep.vertices.items[tv[2]];
+                        const old_n = ob.sub(oa).cross(oc.sub(oa));
+                        const old_l = old_n.length();
+                        const old_ar = surface_brep.triAspectRatio(oa, ob, oc);
+
+                        const na_p = if (tv[0] == u or tv[0] == v) p_target else oa;
+                        const nb_p = if (tv[1] == u or tv[1] == v) p_target else ob;
+                        const nc_p = if (tv[2] == u or tv[2] == v) p_target else oc;
+                        const new_n = nb_p.sub(na_p).cross(nc_p.sub(na_p));
+                        const new_l = new_n.length();
+                        if (!(new_l > area_eps)) {
+                            star_ok = false;
+                            break;
+                        }
+                        if (old_l > area_eps and (old_n.dot(new_n) / (old_l * new_l)) < 0.25) {
+                            star_ok = false;
+                            break;
+                        }
+                        const new_ar = surface_brep.triAspectRatio(na_p, nb_p, nc_p);
+                        if (new_ar > @max(old_ar * 1.15, 16.0)) {
+                            star_ok = false;
+                            break;
+                        }
+                    }
+                    if (!star_ok) break;
+                }
+                if (!star_ok) continue;
+
+                brep.vertices.items[keep] = p_target;
+                tri_dead[shared_tris[0]] = true;
+                tri_dead[shared_tris[1]] = true;
+                for (tris_v) |ts| {
+                    if (tri_dead[ts]) continue;
+                    inline for (0..3) |k| {
+                        if (brep.indices.items[ts * 3 + k] == drop) brep.indices.items[ts * 3 + k] = keep;
+                    }
+                }
+                for (tris_u) |ts| {
+                    if (tri_dead[ts]) continue;
+                    inline for (0..3) |k| {
+                        if (brep.indices.items[ts * 3 + k] == drop) brep.indices.items[ts * 3 + k] = keep;
+                    }
+                }
+
+                vert_locked[u] = true;
+                vert_locked[v] = true;
+                for (ring_u[0..nu_len]) |w| vert_locked[w] = true;
+                for (ring_v[0..nv_len]) |w| vert_locked[w] = true;
+                collapsed_any = true;
+            }
+
+            if (!collapsed_any) break;
+
+            var write_t: usize = 0;
+            const has_tids = brep.triangle_to_topo_id.items.len == tri_count;
+            for (0..tri_count) |t| {
+                if (tri_dead[t]) continue;
+                brep.indices.items[write_t * 3 + 0] = brep.indices.items[t * 3 + 0];
+                brep.indices.items[write_t * 3 + 1] = brep.indices.items[t * 3 + 1];
+                brep.indices.items[write_t * 3 + 2] = brep.indices.items[t * 3 + 2];
+                if (has_tids) {
+                    brep.triangle_to_topo_id.items[write_t] = brep.triangle_to_topo_id.items[t];
+                }
+                write_t += 1;
+            }
+                brep.indices.items.len = write_t * 3;
+                if (has_tids) brep.triangle_to_topo_id.items.len = write_t;
             }
         }
     }
@@ -4638,6 +5061,9 @@ fn meshImplicitSolidOctree(
     // 2C. P0 Field-guided fold & needle repair (f64 exact-AD mdc-repair)
     ctx.repairFoldedAndNeedleTriangles(fold_repair_iters);
 
+    // 2D. 2-manifold crease-alignment flips and link-condition needle collapses
+    ctx.alignSharpCreasesAndCollapseNeedles();
+
     surface_brep.solid_brep_store.put(handle, brep) catch {};
 }
 
@@ -5197,6 +5623,7 @@ fn meshImplicitSolidAdaptiveOctree(
     }
 
     ctx.repairFoldedAndNeedleTriangles(fold_repair_iters);
+    ctx.alignSharpCreasesAndCollapseNeedles();
     surface_brep.solid_brep_store.put(handle, brep) catch {};
 }
 
