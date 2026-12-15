@@ -125,3 +125,7 @@ CDML XML export is compiled out by default (`OC_ENABLE_CDML_EXPORT = 0`) to save
 - **Use `static` / global storage for `oc_solid_t` and `oc_scene_t`:** On `FULL` (`1024` vertices / `1600` triangles), one `oc_solid_t` is ~`28 KB`; putting it on an 8 KB RTOS task stack causes an immediate stack overflow.
 - **Avoid boot-strapping pins for peripherals (ESP32-C3):** Do not attach unpowered or pulled-low I2C/SPI devices to boot-strapping pins such as `GPIO9` (`BOOT`) or `GPIO8`, as pulling `GPIO9` low on reset forces USB download boot instead of running application Flash.
 - **Mesh capacity vs. TPMS lattices:** High-frequency TPMS lattices inside `OC_PROFILE_COMPACT` (`OC_MAX_TRIS = 768`) can exceed the fixed triangle budget at higher grid counts; use coarser lattice cells, `OC_PROFILE_FULL`, or increase `-DOC_MAX_VERTS` / `-DOC_MAX_TRIS`.
+
+## 8. Complete Hardware Walkthrough
+
+See the full **[ESP32-C3 OLED Handheld CAD Example Guide](/guide/esp32c3-oled-cad)** (`examples/esp32c3-oled-cad/`) for a complete PlatformIO wiring diagram (`SSD1306` + `KY-023` at `3.3V`), interactive thumbstick UI, and serial-to-Studio CDML handoff.

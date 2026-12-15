@@ -5,6 +5,7 @@ on:
     branches: [ main ]
     paths:
       - 'packages/edge-sdk/**'
+      - 'examples/esp32c3-oled-cad/**'
       - '.github/workflows/edge-sdk-release.yml'
     tags:
       - 'edge-v*'
@@ -12,6 +13,7 @@ on:
     branches: [ main ]
     paths:
       - 'packages/edge-sdk/**'
+      - 'examples/esp32c3-oled-cad/**'
       - '.github/workflows/edge-sdk-release.yml'
   workflow_dispatch:
 
@@ -65,6 +67,17 @@ jobs:
           cmake -S packages/edge-sdk -B build-edge-sdk -DBUILD_TESTING=ON -DOC_ENABLE_CDML_EXPORT=ON
           cmake --build build-edge-sdk
           ctest --test-dir build-edge-sdk --output-on-failure
+
+      - name: Test ESP32-C3 OLED Hardware Example Native Simulator
+        run: |
+          cd examples/esp32c3-oled-cad
+          mkdir -p /tmp/esp32_sim_objs
+          for f in ../../packages/edge-sdk/src/*.c lib/a3drlib/src/*.c; do
+            gcc -std=c99 -O2 -DOC_PROFILE=3 -DOC_ENABLE_CDML_EXPORT=1 -DOC_HOST_SIM=1 -DENG_TIER_1 -DENG_MAX_VERTS=1024 -DENG_MAX_TRIS=1600 -DENG_MAX_EDGES=2400 -Iinclude -Ilib/a3drlib/include -I../../packages/edge-sdk/include -c "$f" -o "/tmp/esp32_sim_objs/$(basename "$f").o"
+          done
+          g++ -std=c++17 -O2 -DOC_PROFILE=3 -DOC_ENABLE_CDML_EXPORT=1 -DOC_HOST_SIM=1 -DENG_TIER_1 -DENG_MAX_VERTS=1024 -DENG_MAX_TRIS=1600 -DENG_MAX_EDGES=2400 -Iinclude -Ilib/a3drlib/include -Ilib/joy_input/include -Ilib/ssd1306_oled/include -I../../packages/edge-sdk/include test/test_native_sim.cpp src/ui_cad.cpp lib/joy_input/src/joy_input.cpp lib/ssd1306_oled/src/ssd1306_oled.cpp /tmp/esp32_sim_objs/*.o -lm -o /tmp/test_esp32_sim
+          /tmp/test_esp32_sim
+          rm -f test/scr_*.pgm
 
       - name: Package Arduino Library ZIP Artifact
         run: |

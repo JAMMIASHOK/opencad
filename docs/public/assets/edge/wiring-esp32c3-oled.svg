@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 390" width="880" height="390">
+  <defs>
+    <style>
+      .bg { fill: #FFFFFF; }
+      .panel { fill: #F7F7F8; stroke: #18181B; stroke-width: 1.8; rx: 8; }
+      .mcu { fill: #18181B; stroke: #09090B; stroke-width: 2; rx: 8; }
+      .hdr { font: 700 13px 'IBM Plex Mono', monospace; fill: #18181B; }
+      .hdr-inv { font: 700 13px 'IBM Plex Mono', monospace; fill: #FFFFFF; }
+      .pin { font: 500 11px 'IBM Plex Mono', monospace; fill: #52525B; }
+      .pin-inv { font: 500 11px 'IBM Plex Mono', monospace; fill: #E4E4E7; }
+      .wire-pwr { stroke: #DC2626; stroke-width: 2.2; fill: none; }
+      .wire-gnd { stroke: #18181B; stroke-width: 2.2; fill: none; }
+      .wire-i2c { stroke: #0C71E4; stroke-width: 2.2; fill: none; }
+      .wire-adc { stroke: #0A50A8; stroke-width: 2.2; fill: none; stroke-dasharray: 5 3; }
+      .warn-box { fill: #FEF2F2; stroke: #DC2626; stroke-width: 1.5; rx: 6; }
+      .warn-txt { font: 700 11.5px 'IBM Plex Mono', monospace; fill: #991B1B; }
+      .sub-txt { font: 400 10.5px 'IBM Plex Mono', monospace; fill: #52525B; }
+    </style>
+  </defs>
+  <rect class="bg" width="880" height="390"/>
+
+  <!-- OLED Module (Left) -->
+  <rect class="panel" x="28" y="42" width="230" height="250"/>
+  <text class="hdr" x="46" y="70">0.96" SSD1306 OLED</text>
+  <text class="sub-txt" x="46" y="88">128x64 I2C · Addr 0x3C</text>
+  <rect x="46" y="102" width="194" height="82" rx="4" fill="#09090B" stroke="#71717A" stroke-width="1.5"/>
+  <text x="86" y="148" font-family="IBM Plex Mono, monospace" font-size="11" fill="#E0F7FF">OpenCAD Edge</text>
+
+  <text class="pin" x="196" y="214">VCC (3V3)</text>
+  <text class="pin" x="196" y="236">GND</text>
+  <text class="pin" x="196" y="258">SCL</text>
+  <text class="pin" x="196" y="280">SDA</text>
+
+  <!-- ESP32-C3 SuperMini (Center) -->
+  <rect class="mcu" x="325" y="42" width="230" height="250"/>
+  <text class="hdr-inv" x="346" y="70">HW-466AB ESP32-C3</text>
+  <text class="pin-inv" x="346" y="88">160 MHz RISC-V · 3.3V Logic</text>
+  <rect x="382" y="104" width="116" height="44" rx="3" fill="#27272A" stroke="#52525B"/>
+  <text x="404" y="130" font-family="IBM Plex Mono, monospace" font-size="11" fill="#F4F4F6">ESP32-C3FH4</text>
+
+  <!-- Left MCU Pins -->
+  <text class="pin-inv" x="340" y="214">3V3</text>
+  <text class="pin-inv" x="340" y="236">GND</text>
+  <text class="pin-inv" x="340" y="258">GPIO9 (SCL)</text>
+  <text class="pin-inv" x="340" y="280">GPIO8 (SDA)</text>
+
+  <!-- Right MCU Pins -->
+  <text class="pin-inv" x="498" y="192">3V3</text>
+  <text class="pin-inv" x="498" y="214">GND</text>
+  <text class="pin-inv" x="468" y="236">GPIO0 (ADC1)</text>
+  <text class="pin-inv" x="468" y="258">GPIO1 (ADC1)</text>
+  <text class="pin-inv" x="462" y="280">GPIO10 (SW)</text>
+
+  <!-- KY-023 Joystick (Right) -->
+  <rect class="panel" x="622" y="42" width="230" height="250"/>
+  <text class="hdr" x="642" y="70">KY-023 Thumbstick</text>
+  <text class="sub-txt" x="642" y="88">2-Axis Analog + Push SW</text>
+  <circle cx="737" cy="134" r="30" fill="#18181B" stroke="#71717A" stroke-width="2"/>
+  <circle cx="737" cy="134" r="14" fill="#3F3F46"/>
+
+  <text class="pin" x="636" y="192">+5V/VCC → 3V3</text>
+  <text class="pin" x="636" y="214">GND</text>
+  <text class="pin" x="636" y="236">VRx</text>
+  <text class="pin" x="636" y="258">VRy</text>
+  <text class="pin" x="636" y="280">SW (Pull-Up)</text>
+
+  <!-- Wires OLED <-> ESP32-C3 -->
+  <path class="wire-pwr" d="M 258 210 L 325 210"/>
+  <path class="wire-gnd" d="M 258 232 L 325 232"/>
+  <path class="wire-i2c" d="M 258 254 L 325 254"/>
+  <path class="wire-i2c" d="M 258 276 L 325 276"/>
+
+  <!-- Wires ESP32-C3 <-> KY-023 -->
+  <path class="wire-pwr" d="M 555 188 L 622 188"/>
+  <path class="wire-gnd" d="M 555 210 L 622 210"/>
+  <path class="wire-adc" d="M 555 232 L 622 232"/>
+  <path class="wire-adc" d="M 555 254 L 622 254"/>
+  <path class="wire-i2c" d="M 555 276 L 622 276"/>
+
+  <!-- Safety Warning Footer -->
+  <rect class="warn-box" x="28" y="314" width="824" height="54"/>
+  <text class="warn-txt" x="46" y="338">3.3V HARDWARE WARNING: Power the KY-023 +5V pin strictly from ESP32-C3 3V3 — NEVER 5V.</text>
+  <text class="sub-txt" x="46" y="356">ESP32-C3 GPIO pins are not 5V-tolerant. VRx/VRy must use calibrated ADC1 pins (GPIO0/GPIO1); avoid GPIO2 &amp; GPIO5.</text>
+</svg>

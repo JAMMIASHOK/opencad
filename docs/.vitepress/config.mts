@@ -7,6 +7,7 @@ const guideSidebar = [
       { text: 'Overview & Studio Guide', link: '/guide/' },
       { text: 'Getting Started by Platform', link: '/guide/getting-started' },
       { text: 'Embedded C/C++ (Edge SDK — Experimental)', link: '/guide/edge-sdk' },
+      { text: 'ESP32-C3 OLED Handheld CAD Example', link: '/guide/esp32c3-oled-cad' },
       { text: 'System Architecture', link: '/guide/architecture' },
     ],
   },
@@ -76,6 +77,7 @@ export default defineConfig({
           text: 'Announcements',
           items: [
             { text: 'Latest Releases & News', link: '/announcements/' },
+            { text: 'ESP32-C3 & 128×64 OLED Handheld CAD', link: '/announcements/esp32c3-handheld-cad' },
             { text: 'Experimental: OpenCAD Edge SDK', link: '/announcements/opencad-edge-experimental' },
             { text: 'FEAScript × OpenCAD Thermal Loop', link: '/announcements/feascript-thermal-loop' },
             { text: 'Changelog', link: '/announcements/changelog' },

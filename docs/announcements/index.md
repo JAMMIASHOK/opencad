@@ -4,6 +4,15 @@ Release highlights, kernel milestones, and ecosystem updates for OpenCAD. For a 
 
 ---
 
+## Handheld 3D CAD on a $2 ESP32-C3 & 128×64 OLED
+*December 2026*
+
+Built directly on `packages/edge-sdk`, [`examples/esp32c3-oled-cad/`](https://github.com/hassaanmaqsood/opencad/tree/main/examples/esp32c3-oled-cad) runs B-Rep solids, Surface Nets CSG booleans, Z-occluded outline edges (`a3drlib` 1-bit rasterizer), and a 4-gesture KY-023 thumbstick interface on an `HW-466AB ESP32-C3 SuperMini` + `0.96" SSD1306 OLED` with USB Serial CDML v1.0 export into Desktop Studio.
+
+Read the [ESP32-C3 Handheld CAD Announcement](/announcements/esp32c3-handheld-cad) or follow the [Wiring & PlatformIO Hardware Guide](/guide/esp32c3-oled-cad).
+
+---
+
 ## Experimental: `opencad-edge` — Freestanding C99/C++17 Embedded CAD SDK
 *December 2026*
 
